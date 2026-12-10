@@ -127,19 +127,25 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const hasTTS = 'speechSynthesis' in window;
 const isEnglish = v => /^en([-_]|$)|^eng/i.test(String(v.lang || '').trim());
 function loadVoices() { try { allVoices = speechSynthesis.getVoices() || []; voices = allVoices.filter(isEnglish); } catch (e) { allVoices = []; voices = []; } }
-if (hasTTS) { loadVoices(); try { speechSynthesis.addEventListener('voiceschanged', () => { loadVoices(); if (view === 'progreso' || view === 'practicar' || view === 'aprender') render(); }); } catch (e) {} }
-/* en celulares la lista de voces llega tarde: se espera hasta 1.5 s la primera vez */
+let voicesSettled = false;
+if (hasTTS) { loadVoices(); try { speechSynthesis.addEventListener('voiceschanged', () => { loadVoices(); if (voices.length) voicesSettled = true; if (['progreso', 'practicar', 'aprender', 'tarjetas'].includes(view) && !SH) render(); }); } catch (e) {} setTimeout(() => { voicesSettled = true; if (noEnglishVoice() && ['progreso', 'practicar', 'aprender', 'tarjetas'].includes(view)) render(); }, 3000); }
+/* La lista de voces llega tarde: en celulares puede venir vacía al inicio, y en Edge las voces en
+   inglés llegan después de las voces en español del sistema. Se espera hasta 3 s la primera vez. */
 function ensureVoices() {
   if (!hasTTS) return Promise.resolve();
-  loadVoices(); if (allVoices.length) return Promise.resolve();
-  if (!voiceWait) voiceWait = new Promise(res => { const fin = () => { loadVoices(); res(); }; try { speechSynthesis.addEventListener('voiceschanged', fin, { once: true }); } catch (e) {} setTimeout(fin, 1500); });
+  loadVoices(); if (voices.length || voicesSettled) return Promise.resolve();
+  if (!voiceWait) voiceWait = new Promise(res => {
+    const t0 = Date.now();
+    const check = () => { loadVoices(); if (voices.length || Date.now() - t0 > 3000) { voicesSettled = true; res(); } else setTimeout(check, 150); };
+    check();
+  });
   return voiceWait;
 }
-const noEnglishVoice = () => hasTTS && allVoices.length > 0 && voices.length === 0;
+const noEnglishVoice = () => hasTTS && voicesSettled && allVoices.length > 0 && voices.length === 0;
 function pickVoice() {
   if (!voices.length) return null;
   const v = voices.find(v => v.voiceURI === D.main.voice); if (v) return v;
-  for (const p of [/Google US English/i, /Samantha/i, /Aria|Jenny|Guy|Zira|Mark|David/i, /en[-_]US/i, /en[-_]GB/i]) { const f = voices.find(v => p.test(v.name) || p.test(v.lang)); if (f) return f; }
+  for (const p of [/Google US English/i, /(Aria|Jenny|Guy|Ava|Andrew).*Natural.*United States/i, /Samantha/i, /Aria|Jenny|Guy|Zira|Mark|David/i, /en[-_]US/i, /en[-_]GB/i]) { const f = voices.find(v => p.test(v.name) || p.test(v.lang)); if (f) return f; }
   return voices[0];
 }
 function say(text, rate) {
@@ -591,8 +597,8 @@ function vProgreso() {
    <div class="grid2" style="margin-top:4px;gap:12px"><div><label for="cfgStart">Fecha de inicio del plan</label><input type="date" id="cfgStart" data-act="cfgstart" value="${start()}"></div>
    <div><label for="cfgNew">Tarjetas nuevas por día</label><input type="number" id="cfgNew" data-act="cfgnew" min="0" max="30" value="${+D.main.newPerDay}" inputmode="numeric"></div></div>
    <h3 style="margin:18px 0 4px" id="voz">Voz en inglés</h3>
-   <p class="meta">${!hasTTS ? 'Este navegador no puede leer en voz alta. Usa Chrome, Edge o Safari.' : v ? 'Voz en uso: <b>' + esc(v.name) + '</b> (' + esc(v.lang) + '). Si una palabra suena rara, prueba otra voz de la lista.' : allVoices.length ? '<b>Este dispositivo no tiene ninguna voz en inglés instalada.</b> Por eso el inglés se lee con la voz en español y la pronunciación sale mal.' : 'No se pudo leer la lista de voces de este dispositivo.'}</p>
-   ${hasTTS && !v ? `<p class="banner">${esc(voiceHelp())}</p>` : ''}
+   <p class="meta">${!hasTTS ? 'Este navegador no puede leer en voz alta. Usa Chrome, Edge o Safari.' : v ? 'Voz en uso: <b>' + esc(v.name) + '</b> (' + esc(v.lang) + '). Si una palabra suena rara, prueba otra voz de la lista.' : !voicesSettled ? 'Cargando las voces del dispositivo…' : allVoices.length ? '<b>Este dispositivo no tiene ninguna voz en inglés instalada.</b> Por eso el inglés se lee con la voz en español y la pronunciación sale mal.' : 'No se pudo leer la lista de voces de este dispositivo.'}</p>
+   ${hasTTS && !v && voicesSettled ? `<p class="banner">${esc(voiceHelp())}</p>` : ''}
    <div class="grid2" style="margin-top:4px;gap:12px"><div><label for="cfgVoice">Elegir voz</label>${voices.length ? `<select id="cfgVoice" data-act="cfgvoice">${voices.map(x => `<option value="${esc(x.voiceURI)}"${v && x.voiceURI === v.voiceURI ? ' selected' : ''}>${esc(x.name)} (${esc(x.lang)})${x.localService === false ? ' · en línea' : ''}</option>`).join('')}</select>` : '<p class="meta">No hay voces en inglés para elegir.</p>'}</div>
    <div><label for="cfgRate">Velocidad de la voz: ${(+D.main.rate).toFixed(2)}</label><input type="range" id="cfgRate" data-act="cfgrate" min="0.6" max="1.2" step="0.05" value="${+D.main.rate}"></div></div>
    <div class="row"><button class="btn ghost" data-act="say" data-say="Hello! This is how I sound. Let's practice English together.">Probar voz</button>${deferredInstall && !standalone() ? '<button class="btn" data-act="install">Instalar app</button>' : ''}</div>

@@ -1,6 +1,6 @@
 /* Ruta: service worker para que la app funcione sin conexión.
    Cambia VERSION cada vez que publiques archivos nuevos. */
-const VERSION = 'ruta-v2-2';
+const VERSION = 'ruta-v2-3';
 const RUNTIME = 'ruta-runtime';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
