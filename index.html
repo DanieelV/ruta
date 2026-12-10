@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ruta</title>
+<meta name="description" content="Plan diario para aprender inglés y desarrollo backend con Python.">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ruta">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#hoy" aria-label="Ruta, inicio"><svg width="36" height="24" viewBox="0 0 36 24" aria-hidden="true"><rect x="0" y="5" width="36" height="5" style="fill:var(--en)"/><rect x="0" y="14" width="36" height="5" style="fill:var(--sw)"/><rect x="12" y="1.5" width="12" height="21" rx="6" style="fill:var(--bg);stroke:var(--ink)" stroke-width="3"/></svg>Ruta</a>
+  <span class="sync" id="sync">Guardado en este dispositivo</span>
+  <nav class="tabs" aria-label="Secciones">
+    <a href="#hoy" data-v="hoy">Hoy</a><a href="#aprender" data-v="aprender">Aprender</a><a href="#tarjetas" data-v="tarjetas">Tarjetas</a><a href="#practicar" data-v="practicar">Practicar</a><a href="#progreso" data-v="progreso">Progreso</a>
+  </nav>
+</header>
+<main id="view"><p class="meta">Cargando tu ruta…</p></main>
+<div id="tbar" class="tbar" hidden>
+  <div class="tt"><b id="tlabel">Bloque</b><span id="ttime">10:00</span></div>
+  <button class="btn sm" id="tpause" data-act="tpause">Pausar</button>
+  <button class="btn sm ghost" data-act="tfinish">Completar</button>
+  <button class="btn sm ghost" data-act="tcancel" aria-label="Cerrar temporizador">Cerrar</button>
+</div>
+<div id="sheet" class="sheet" hidden>
+  <span class="st2" id="shst">Escucha…</span>
+  <p class="say" id="shtx"></p>
+  <div class="row" style="margin:0;justify-content:space-between"><span id="shn"></span><button class="btn sm" data-act="shstop">Detener</button></div>
+</div>
+<div id="update" class="update" role="status" hidden>Hay una versión nueva de Ruta. <button class="btn sm" data-act="reload">Actualizar</button></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<noscript><p style="padding:24px">Ruta necesita JavaScript activado.</p></noscript>
+<script src="js/data.js"></script>
+<script src="js/content-1.js"></script>
+<script src="js/content-2.js"></script>
+<script src="js/content-3.js"></script>
+<script src="js/content-4.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
