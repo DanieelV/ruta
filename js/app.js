@@ -119,21 +119,34 @@ function addCard(deck, f, b, x) {
 }
 
 /* ---------- voz: leer en voz alta y reconocer voz (del navegador) ---------- */
-let voices = [];
+/* Ojo: si el dispositivo no tiene una voz en inglés, el navegador lee el inglés con su voz en español
+   (la voz suena bien, pero la pronunciación sale en español). Por eso se espera a que carguen las voces,
+   se usa siempre una voz en inglés y, si no hay ninguna, se avisa cómo instalarla. */
+let voices = [], allVoices = [], voiceWait = null, warnedVoice = false;
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const hasTTS = 'speechSynthesis' in window;
-function loadVoices() { try { voices = speechSynthesis.getVoices().filter(v => /^en([-_]|$)/i.test(v.lang)); } catch (e) { voices = []; } }
-if (hasTTS) { loadVoices(); try { speechSynthesis.addEventListener('voiceschanged', () => { loadVoices(); if (view === 'progreso') render(); }); } catch (e) {} }
+const isEnglish = v => /^en([-_]|$)|^eng/i.test(String(v.lang || '').trim());
+function loadVoices() { try { allVoices = speechSynthesis.getVoices() || []; voices = allVoices.filter(isEnglish); } catch (e) { allVoices = []; voices = []; } }
+if (hasTTS) { loadVoices(); try { speechSynthesis.addEventListener('voiceschanged', () => { loadVoices(); if (view === 'progreso' || view === 'practicar' || view === 'aprender') render(); }); } catch (e) {} }
+/* en celulares la lista de voces llega tarde: se espera hasta 1.5 s la primera vez */
+function ensureVoices() {
+  if (!hasTTS) return Promise.resolve();
+  loadVoices(); if (allVoices.length) return Promise.resolve();
+  if (!voiceWait) voiceWait = new Promise(res => { const fin = () => { loadVoices(); res(); }; try { speechSynthesis.addEventListener('voiceschanged', fin, { once: true }); } catch (e) {} setTimeout(fin, 1500); });
+  return voiceWait;
+}
+const noEnglishVoice = () => hasTTS && allVoices.length > 0 && voices.length === 0;
 function pickVoice() {
   if (!voices.length) return null;
   const v = voices.find(v => v.voiceURI === D.main.voice); if (v) return v;
-  for (const p of [/Google US English/i, /Samantha/i, /Aria|Jenny|Guy|Zira/i, /en-US/i, /en-GB/i]) { const f = voices.find(v => p.test(v.name) || p.test(v.lang)); if (f) return f; }
+  for (const p of [/Google US English/i, /Samantha/i, /Aria|Jenny|Guy|Zira|Mark|David/i, /en[-_]US/i, /en[-_]GB/i]) { const f = voices.find(v => p.test(v.name) || p.test(v.lang)); if (f) return f; }
   return voices[0];
 }
 function say(text, rate) {
-  return new Promise(res => {
-    if (!hasTTS || !text) { res(); return; }
+  if (!hasTTS || !text) return Promise.resolve();
+  return ensureVoices().then(() => new Promise(res => {
     try {
+      if (noEnglishVoice() && !warnedVoice) { warnedVoice = true; toast('Tu dispositivo no tiene voz en inglés: sonará con pronunciación en español. Ve a Progreso → Ajustes para instalarla.'); }
       speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(String(text)), v = pickVoice();
       if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-US';
@@ -142,8 +155,14 @@ function say(text, rate) {
       u.onend = fin; u.onerror = fin; speechSynthesis.speak(u);
       setTimeout(fin, Math.max(5000, String(text).length * 200 / u.rate));
     } catch (e) { res(); }
-  });
+  }));
 }
+/* cómo instalar una voz en inglés según el dispositivo */
+const ua = navigator.userAgent || '';
+const voiceHelp = () => /iPhone|iPad|iPod/i.test(ua) ? 'En el iPhone: Ajustes → Accesibilidad → Contenido leído → Voces → Inglés, y descarga una voz (por ejemplo, Samantha). Luego cierra y vuelve a abrir Ruta.'
+  : /Android/i.test(ua) ? 'En Android: abre los Ajustes del teléfono y busca "Texto a voz" (en Samsung está en Administración general → Idioma → Texto a voz). Elige como motor "Servicios de voz de Google", toca el engrane → Instalar datos de voz → English (United States) y descarga una voz. Luego cierra y vuelve a abrir Ruta.'
+  : 'En Windows: Configuración → Hora e idioma → Voz → Agregar voces → English (United States). En Chrome también puedes usar la voz "Google US English". Luego recarga Ruta.';
+const voiceNote = () => noEnglishVoice() ? `<p class="banner">Tu dispositivo no tiene una voz en inglés instalada, por eso las frases suenan con pronunciación en español. <a href="#progreso-voz">Cómo instalarla</a></p>` : '';
 function stopSay() { try { speechSynthesis.cancel(); } catch (e) {} }
 /* reconocimiento de voz en inglés; llama onText(texto, final) y onEnd(texto, error) una sola vez */
 let REC = null;
@@ -357,7 +376,7 @@ function vAprender() {
   const prev = D.main.ex[key];
   let body = `<section class="lsec"><h3>Lección</h3><div class="prose">${md(t.b)}</div></section>`;
   if (atr === 'en') {
-    body += `<section class="lsec"><h3>Ejemplos</h3><ul class="exl">${(t.ex || []).map((x, i) => `<li><b>${esc(x[0])}</b><span>${esc(x[1])}</span><span class="acts"><button class="btn ghost sm" data-act="say" data-say="${esc(x[0])}" aria-label="Escuchar">Escuchar</button><button class="btn ghost sm" data-act="excard" data-i="${i}" aria-label="Agregar a tarjetas">+ Tarjeta</button></span></li>`).join('')}</ul>
+    body += `<section class="lsec"><h3>Ejemplos</h3>${voiceNote()}<ul class="exl">${(t.ex || []).map((x, i) => `<li><b>${esc(x[0])}</b><span>${esc(x[1])}</span><span class="acts"><button class="btn ghost sm" data-act="say" data-say="${esc(x[0])}" aria-label="Escuchar">Escuchar</button><button class="btn ghost sm" data-act="excard" data-i="${i}" aria-label="Agregar a tarjetas">+ Tarjeta</button></span></li>`).join('')}</ul>
     <div class="row"><a class="btn ghost sm" href="#practicar-pronunciar">Practicar pronunciación</a><a class="btn ghost sm" href="#practicar-hablar">Responder preguntas en voz alta</a></div></section>`;
   } else if (t.c) {
     const runnable = !t.cl;
@@ -448,7 +467,7 @@ function vTarjetas() {
   const F = [['all', 'Todas'], ['en', 'Inglés'], ['tech', 'Técnico'], ['py', 'Python'], ['mine', 'Mías']];
   return `<div class="vhead"><div><h1>Tarjetas</h1><p class="meta">${info.due.length} por repasar · ${info.fresh.length} nuevas hoy · ${seen} vistas en total</p></div>
   <div class="chips" role="group" aria-label="Mazo">${F.map(([k, l]) => `<button class="chip${filt === k ? ' on' : ''}" data-act="filt" data-f="${k}" aria-pressed="${filt === k}">${l}</button>`).join('')}</div></div>
-  <div id="stage" class="stage">${stageHtml()}</div>
+  ${voiceNote()}<div id="stage" class="stage">${stageHtml()}</div>
   <div class="grid2">
   <form id="addcard" class="panel"><h2>Agregar tarjeta</h2>
    <label for="cdeck">Mazo</label><select id="cdeck"><option value="en">Inglés</option><option value="tech">Inglés técnico</option><option value="py">Python</option></select>
@@ -473,7 +492,7 @@ function vPracticar() {
   const t = today(), w = clampW(weekOf(t)), Wd = wk(w);
   const seg = `<div class="seg" role="tablist">${[['diario', 'Diario'], ['dictado', 'Dictado'], ['pronunciar', 'Pronunciar'], ['hablar', 'Hablar']].map(([k, l]) => `<button role="tab" aria-selected="${pmode === k}" class="${pmode === k ? 'on' : ''}" data-act="mode" data-m="${k}">${l}</button>`).join('')}</div>`;
   const head = `<div class="vhead"><div><h1>Practicar inglés</h1><p class="meta">Tema de la semana: ${esc(Wd.en)}</p></div></div>`;
-  const noTTS = hasTTS ? '' : '<p class="banner">Tu navegador no puede leer en voz alta. Prueba con Chrome o Edge.</p>';
+  const noTTS = hasTTS ? voiceNote() : '<p class="banner">Tu navegador no puede leer en voz alta. Prueba con Chrome, Edge o Safari.</p>';
   if (pmode === 'dictado') {
     const S = PR.dic || (PR.dic = { list: sentencePool(), i: 0, res: null, n: 0, sum: 0 }), it = S.list[S.i % S.list.length];
     return head + seg + noTTS + `<section class="pcard"><p class="lab">Dictado · frase ${S.i + 1}${S.n ? ` · promedio ${Math.round(S.sum / S.n)}%` : ''}</p>
@@ -519,7 +538,7 @@ function vPracticar() {
 
 /* --- Progreso --- */
 const band = s => s <= 30 ? 'A1' : s <= 40 ? 'A2' : s <= 50 ? 'B1' : s <= 60 ? 'B2' : s <= 70 ? 'C1' : 'C2';
-let deferredInstall = null, pendingRestore = null;
+let deferredInstall = null, pendingRestore = null, openSettings = false;
 const standalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
 function mapHtml() {
   const t = today(), wc = clampW(weekOf(t)), cp = phaseOf(wc), tp = D.main.topics;
@@ -568,10 +587,13 @@ function vProgreso() {
    <label for="rv3">¿Qué ajustas para la próxima?</label><textarea id="rv3" rows="2"></textarea>
    <div class="row"><button class="btn" type="submit">Guardar revisión</button></div>
    ${lr.length ? `<details><summary>Revisiones anteriores (${lr.length})</summary>${lr.map(x => `<div class="entry"><p class="lab">${fmt(x.d)}</p><p><b>Bien:</b> ${esc(x.good)}</p><p><b>Costó:</b> ${esc(x.hard)}</p><p><b>Ajuste:</b> ${esc(x.adj)}</p></div>`).join('')}</details>` : ''}</form></div>
-  <details class="panel" id="ajustes"${pendingRestore ? ' open' : ''}><summary>Ajustes, voz y respaldo</summary>
+  <details class="panel" id="ajustes"${pendingRestore || openSettings ? ' open' : ''}><summary>Ajustes, voz y respaldo</summary>
    <div class="grid2" style="margin-top:4px;gap:12px"><div><label for="cfgStart">Fecha de inicio del plan</label><input type="date" id="cfgStart" data-act="cfgstart" value="${start()}"></div>
    <div><label for="cfgNew">Tarjetas nuevas por día</label><input type="number" id="cfgNew" data-act="cfgnew" min="0" max="30" value="${+D.main.newPerDay}" inputmode="numeric"></div></div>
-   <div class="grid2" style="margin-top:4px;gap:12px"><div><label for="cfgVoice">Voz en inglés</label>${voices.length ? `<select id="cfgVoice" data-act="cfgvoice">${voices.map(x => `<option value="${esc(x.voiceURI)}"${v && x.voiceURI === v.voiceURI ? ' selected' : ''}>${esc(x.name)} (${esc(x.lang)})</option>`).join('')}</select>` : '<p class="meta">Tu navegador no tiene voces en inglés disponibles.</p>'}</div>
+   <h3 style="margin:18px 0 4px" id="voz">Voz en inglés</h3>
+   <p class="meta">${!hasTTS ? 'Este navegador no puede leer en voz alta. Usa Chrome, Edge o Safari.' : v ? 'Voz en uso: <b>' + esc(v.name) + '</b> (' + esc(v.lang) + '). Si una palabra suena rara, prueba otra voz de la lista.' : allVoices.length ? '<b>Este dispositivo no tiene ninguna voz en inglés instalada.</b> Por eso el inglés se lee con la voz en español y la pronunciación sale mal.' : 'No se pudo leer la lista de voces de este dispositivo.'}</p>
+   ${hasTTS && !v ? `<p class="banner">${esc(voiceHelp())}</p>` : ''}
+   <div class="grid2" style="margin-top:4px;gap:12px"><div><label for="cfgVoice">Elegir voz</label>${voices.length ? `<select id="cfgVoice" data-act="cfgvoice">${voices.map(x => `<option value="${esc(x.voiceURI)}"${v && x.voiceURI === v.voiceURI ? ' selected' : ''}>${esc(x.name)} (${esc(x.lang)})${x.localService === false ? ' · en línea' : ''}</option>`).join('')}</select>` : '<p class="meta">No hay voces en inglés para elegir.</p>'}</div>
    <div><label for="cfgRate">Velocidad de la voz: ${(+D.main.rate).toFixed(2)}</label><input type="range" id="cfgRate" data-act="cfgrate" min="0.6" max="1.2" step="0.05" value="${+D.main.rate}"></div></div>
    <div class="row"><button class="btn ghost" data-act="say" data-say="Hello! This is how I sound. Let's practice English together.">Probar voz</button>${deferredInstall && !standalone() ? '<button class="btn" data-act="install">Instalar app</button>' : ''}</div>
    ${standalone() ? '' : '<p class="meta">Para instalarla en el celular: en Android, menú del navegador → Instalar app o Agregar a la pantalla principal. En iPhone, botón Compartir → Agregar a inicio.</p>'}
@@ -592,6 +614,7 @@ function route() {
   const nv = VIEWS.includes(v) ? v : 'hoy';
   if (nv === 'aprender' && sub) { aw = null; if (sub === 'en' || sub === 'sw') atr = sub; if (sub === 'reto' || sub === 'editor') { atr = 'sw'; scrollTarget = 'reto'; } }
   if (nv === 'practicar' && PMODES.includes(sub)) pmode = sub;
+  openSettings = nv === 'progreso' && sub === 'voz'; if (openSettings) scrollTarget = 'voz';
   if (nv === 'tarjetas') { Q = []; cur = null; }
   stopListen(); if (MR) MR.stop();
   if (nv !== view || !scrollTarget) window.scrollTo(0, 0);
