@@ -1,6 +1,6 @@
 # Ruta
 
-A personal study app for a 54-week plan: English (A2 to B1) and backend development with Python.
+A personal study app for a 108-lesson plan: English (A2 to B1) and backend development with Python.
 
 It runs entirely in the browser. There is no server and no account: progress is saved on the device, and a backup file can be downloaded and restored from the Progress view. It can be installed on a phone or a PC and works offline after the first visit.
 
