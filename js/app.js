@@ -1,7 +1,8 @@
-/* Ruta v2: lógica de la app.
+/* Ruta v3: lógica principal de la app.
    Funciona sin cuentas ni servidores: los datos viven en este dispositivo (localStorage).
-   Lo único externo es Python (Pyodide), que se descarga la primera vez que usas el editor. */
-{
+   Las lecciones avanzan en orden: nunca se salta una, aunque pasen días sin estudiar.
+   Las actividades (juegos, videos, práctica oral) están en js/games.js. */
+
 /* ---------- utilidades ---------- */
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -17,25 +18,32 @@ const DIA = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'S
 const fmt = s => { const p = s.split('-'); return (+p[2]) + ' ' + MES[p[1] - 1]; };
 const fmtY = s => { const p = s.split('-'); return MES[p[1] - 1] + ' ' + p[0]; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const shuffle = (a, seed) => { let n = seed || Date.now() % 2147483647 || 1; const r = () => (n = n * 16807 % 2147483647) / 2147483647; return a.map(x => [r(), x]).sort((x, y) => x[0] - y[0]).map(x => x[1]); };
+let seedN = Date.now() % 2147483647 || 1;
+const rnd = () => (seedN = seedN * 16807 % 2147483647) / 2147483647;
+const shuffle = (a, seed) => { let n = seed || Math.floor(rnd() * 2147483646) + 1; const r = () => (n = n * 16807 % 2147483647) / 2147483647; return a.map(x => [r(), x]).sort((x, y) => x[0] - y[0]).map(x => x[1]); };
 const CHECK = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const START_DEFAULT = '2026-12-03';
 
 /* ---------- datos ---------- */
 const DEF = {
-  main: () => ({ v: 2, start: null, newPerDay: 5, days: {}, topics: {}, efset: [], reviews: [], ex: {}, task: {}, voice: '', rate: 0.9, lastBackup: null }),
+  main: () => ({ v: 3, start: null, newPerDay: 5, days: {}, topics: {}, efset: [], reviews: [], ex: {}, task: {}, les: {}, seen: {}, skipT: {}, xp: 0, badges: {}, acts: {}, best: {}, voice: '', rate: 0.9, lastBackup: null }),
   srs: () => ({ c: {} }), custom: () => ({ cards: [] }), code: () => ({})
 };
 const D = { main: DEF.main(), srs: DEF.srs(), custom: DEF.custom(), code: DEF.code() };
-let view = 'hoy', pmode = 'diario', storeWarned = false, askedPersist = false;
+let view = 'hoy', storeWarned = false, askedPersist = false;
 function loadLocal() { try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith('ruta:')) { const v = JSON.parse(localStorage.getItem(k)); if (v && typeof v === 'object') D[k.slice(5)] = v; } } } catch (e) {} }
 function norm() {
   for (const k of Object.keys(DEF)) D[k] = Object.assign(DEF[k](), D[k] && typeof D[k] === 'object' ? D[k] : {});
   const m = D.main;
-  for (const k of ['days', 'topics', 'ex', 'task']) if (!m[k] || typeof m[k] !== 'object' || Array.isArray(m[k])) m[k] = {};
+  for (const k of ['days', 'topics', 'ex', 'task', 'les', 'seen', 'skipT', 'badges', 'acts', 'best']) if (!m[k] || typeof m[k] !== 'object' || Array.isArray(m[k])) m[k] = {};
   for (const k of ['efset', 'reviews']) if (!Array.isArray(m[k])) m[k] = [];
   if (!D.srs.c || typeof D.srs.c !== 'object') D.srs.c = {};
   if (!Array.isArray(D.custom.cards)) D.custom.cards = [];
+  /* v2 → v3: las lecciones con ejercicios hechos cuentan como completadas */
+  if ((+m.v || 2) < 3) {
+    Object.keys(m.ex).forEach(k => { if (/^\d+(en|sw)$/.test(k) && !m.les[k]) { m.les[k] = m.ex[k].d || today(); const u = parseInt(k, 10); if (k.endsWith('sw') && RUTA.W[u] && RUTA.W[u].sw.task && !m.task[u]) m.skipT[u] = 1; } });
+    m.v = 3;
+  }
 }
 function save(n) {
   try { localStorage.setItem('ruta:' + n, JSON.stringify(D[n])); }
@@ -45,20 +53,72 @@ function save(n) {
 const saveT = {};
 const saveSoon = n => { clearTimeout(saveT[n]); saveT[n] = setTimeout(() => save(n), 500); };
 let toastT = 0;
-function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2800); }
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 3000); }
 
-/* ---------- plan ---------- */
+/* ---------- avance por lecciones (en orden, sin saltos) ---------- */
+const ORDER = []; for (let u = 1; u <= NW; u++) ORDER.push(u + 'en', u + 'sw');
+const NL = ORDER.length;
+const parseKey = k => ({ k, u: parseInt(k, 10), tr: k.replace(/^\d+/, '') });
+const nLes = () => ORDER.filter(k => D.main.les[k]).length;
+function curLesson() { const i = ORDER.findIndex(k => !D.main.les[k]); return i < 0 ? null : Object.assign(parseKey(ORDER[i]), { i }); }
+const curUnit = () => { const c = curLesson(); return c ? c.u : NW; };
+const wk = u => WK[Math.min(Math.max(u, 1), NW) - 1];
+const phaseOf = u => PH.find(p => u <= p.last) || PH[PH.length - 1];
+function lessonStatus(u, tr) {
+  const L = RUTA.W[u][tr], k = u + tr, hasTask = tr === 'sw' && !!L.task;
+  return { k, seen: !!D.main.seen[k], ex: !!D.main.ex[k], hasTask, task: !hasTask || !!D.main.task[u] || !!D.main.skipT[u], taskPassed: !!D.main.task[u], done: !!D.main.les[k] };
+}
+function tryComplete(u, tr) {
+  const s = lessonStatus(u, tr); if (s.done || !s.ex || !s.task) return false;
+  D.main.les[s.k] = today();
+  const r = day(today(), 1), mins = T.on && T.key === 'b' ? Math.max(1, Math.round(elapsed() / 60000)) : 15;
+  r.b = (r.b || 0) + mins; r.bt = tr; r.ln = (r.ln || 0) + 1; if (T.on && T.key === 'b') stopTimer(true);
+  addXP(50); save('main'); checkBadges();
+  toast('¡Lección completada! +50 XP');
+  return true;
+}
+/* puntos y niveles */
+const level = x => Math.floor(Math.sqrt((x || 0) / 40)) + 1;
+const lvlFloor = l => 40 * (l - 1) * (l - 1);
+function addXP(n) { const b = level(D.main.xp); D.main.xp = (D.main.xp || 0) + n; const a = level(D.main.xp); if (a > b) setTimeout(() => toast('¡Subiste a nivel ' + a + '!'), 1400); }
+/* logros */
+const totalActs = () => Object.values(D.main.acts).reduce((s, n) => s + (+n || 0), 0);
+const journalCount = () => Object.keys(D).filter(k => /^j\d{4}-\d{2}$/.test(k)).reduce((s, k) => s + ((D[k].e || []).length), 0);
+const phaseDone = i => { const p = PH[i]; for (let u = p.first; u <= p.last; u++) if (!D.main.les[u + 'en'] || !D.main.les[u + 'sw']) return false; return true; };
+const BADGES = [
+  ['les1', 'Primer paso', 'Completa tu primera lección', () => nLes() >= 1],
+  ['les10', 'Diez lecciones', 'Completa 10 lecciones', () => nLes() >= 10],
+  ['les30', 'Treinta lecciones', 'Completa 30 lecciones', () => nLes() >= 30],
+  ['les54', 'Mitad del camino', 'Completa 54 lecciones', () => nLes() >= 54],
+  ['les108', 'Ruta completa', 'Completa las 108 lecciones', () => nLes() >= NL],
+  ['ph0', 'Arranque', 'Termina la Fase 0', () => phaseDone(0)], ['ph1', 'Fundamentos', 'Termina la Fase 1', () => phaseDone(1)],
+  ['ph2', 'Desarrollador', 'Termina la Fase 2', () => phaseDone(2)], ['ph3', 'Datos', 'Termina la Fase 3', () => phaseDone(3)],
+  ['ph4', 'APIs', 'Termina la Fase 4', () => phaseDone(4)], ['ph5', 'Empleable', 'Termina la Fase 5', () => phaseDone(5)],
+  ['str3', 'Racha de 3', '3 días seguidos', () => stats().streak >= 3], ['str7', 'Una semana', '7 días seguidos', () => stats().streak >= 7], ['str30', 'Un mes', '30 días seguidos', () => stats().streak >= 30],
+  ['reto1', 'Primer reto', 'Supera un reto de código', () => Object.keys(D.main.task).length >= 1], ['reto10', 'Programador', 'Supera 10 retos de código', () => Object.keys(D.main.task).length >= 10],
+  ['card100', 'Cien tarjetas', 'Repasa 100 tarjetas distintas', () => Object.keys(D.srs.c).length >= 100], ['card500', 'Quinientas', 'Repasa 500 tarjetas distintas', () => Object.keys(D.srs.c).length >= 500],
+  ['act10', 'Jugador', 'Completa 10 actividades', () => totalActs() >= 10], ['act50', 'Incansable', 'Completa 50 actividades', () => totalActs() >= 50],
+  ['cw5', 'Crucigramista', 'Resuelve 5 crucigramas', () => (D.main.acts.crucigrama || 0) >= 5], ['diary10', 'Escritor', 'Escribe 10 entradas en el diario', () => journalCount() >= 10],
+  ['efset1', 'Línea base', 'Registra tu primer resultado de EF SET', () => D.main.efset.length >= 1], ['lvl5', 'Nivel 5', 'Llega al nivel 5', () => level(D.main.xp) >= 5], ['lvl10', 'Nivel 10', 'Llega al nivel 10', () => level(D.main.xp) >= 10]
+];
+function checkBadges() {
+  const got = [];
+  for (const [id, name, , fn] of BADGES) { if (D.main.badges[id]) continue; let okk = false; try { okk = fn(); } catch (e) {} if (okk) { D.main.badges[id] = today(); got.push(name); } }
+  if (got.length) { save('main'); setTimeout(() => toast('Logro desbloqueado: ' + got.join(', ')), 2200); }
+}
+
+/* ---------- días y estadísticas ---------- */
 const start = () => D.main.start || START_DEFAULT;
 const mon = s => dn(s) - ((dow(s) + 6) % 7);
-const weekOf = s => Math.floor((dn(s) - mon(start())) / 7) + 1;
-const clampW = w => Math.min(Math.max(w, 1), NW);
-const wk = w => WK[clampW(w) - 1];
-const phaseOf = w => PH.find(p => w <= p.last) || PH[PH.length - 1];
-const weekRange = w => { const a = mon(start()) + (w - 1) * 7; return [fromDn(a), fromDn(a + 6)]; };
 const day = (t, mk) => { const d = D.main.days; if (!d[t] && mk) d[t] = {}; return d[t] || {}; };
-const planned = b => b === 'a' ? 10 : DAYS[dow(today())].m;
-function split(r) { let en = 0, sw = 0; if (r.a) en += r.a; if (r.b) { const tr = TRACK[r.bt] || 'mix'; if (tr === 'en') en += r.b; else if (tr === 'sw') sw += r.b; else { en += r.b / 2; sw += r.b / 2; } } return { en, sw }; }
-const ok = r => !!(r && (r.a || r.b));
+const PLAN = { a: 10, b: 15, c: 15 };
+const trackOf = x => x === 'en' || x === 'sw' ? x : TRACK[x] || 'mix';
+function split(r) {
+  let en = 0, sw = 0; if (r.a) en += r.a;
+  for (const [m, t] of [[r.b, r.bt], [r.c, r.ct]]) { if (!m) continue; const tr = trackOf(t); if (tr === 'en') en += m; else if (tr === 'sw') sw += m; else { en += m / 2; sw += m / 2; } }
+  return { en, sw };
+}
+const ok = r => !!(r && (r.a || r.b || r.c));
 function stats() {
   const t = today(), td = dn(t), sd = dn(start()), days = D.main.days;
   let hit = 0, tot = 0;
@@ -70,11 +130,13 @@ function stats() {
   let all = 0; Object.values(days).forEach(r => { const s = split(r || {}); all += s.en + s.sw; });
   return { cons: tot ? Math.round(hit / tot * 100) : 0, hit, tot, streak: st, wen: Math.round(wen), wsw: Math.round(wsw), all: Math.round(all) };
 }
-/* marca solo el paso del día que enlaza a esa actividad */
-function autoStep(hash) {
-  const t = today(), dt = DAYS[dow(t)]; let hit = false;
-  dt.s.forEach((x, i) => { if (x[1] === hash) { const r = day(t, 1); r.s = r.s || {}; if (!r.s['b' + i]) { r.s['b' + i] = 1; hit = true; } } });
-  if (hit) save('main');
+/* fecha estimada para terminar, según el ritmo de las últimas 4 semanas */
+function eta() {
+  const td = dn(today()), from = Math.max(dn(start()), td - 27), span = td - from + 1;
+  const recent = ORDER.filter(k => D.main.les[k] && dn(D.main.les[k]) >= from).length, left = NL - nLes();
+  if (!left) return null;
+  const rate = recent ? recent / span : 0;
+  return { rate, perWeek: Math.round(rate * 7 * 10) / 10, date: rate ? fromDn(td + Math.ceil(left / rate)) : null, left };
 }
 
 /* ---------- repetición espaciada (SM-2 simplificado) ---------- */
@@ -90,7 +152,7 @@ function nextState(s, g) {
 }
 const ivl = i => i <= 0 ? 'hoy' : i < 30 ? i + ' d' : i < 365 ? Math.round(i / 30) + ' m' : (i / 365).toFixed(1) + ' a';
 function pick(f) {
-  const t = today(), c = D.srs.c, w = Math.max(1, weekOf(t)), r = day(t);
+  const t = today(), c = D.srs.c, w = curUnit(), r = day(t);
   const pool = allCards().filter(k => f === 'all' || (f === 'mine' ? k.mine : k.deck === f));
   const due = pool.filter(k => c[k.id] && c[k.id].d <= t).sort((a, b) => c[a.id].d < c[b.id].d ? -1 : c[a.id].d > c[b.id].d ? 1 : 0);
   const left = Math.max(0, (+D.main.newPerDay || 0) + (r.x || 0) - (r.n || 0));
@@ -105,40 +167,37 @@ function buildQ() { const p = pick(filt); Q = [...p.due, ...p.fresh]; cur = Q.sh
 function grade(g) {
   if (!cur) return; const t = today(), r = day(t, 1), was = D.srs.c[cur.id];
   if (!was) r.n = (r.n || 0) + 1; r.rv = (r.rv || 0) + 1;
-  D.srs.c[cur.id] = nextState(was, g);
+  D.srs.c[cur.id] = nextState(was, g); addXP(1);
   if (g === 0) Q.push(cur);
   cur = Q.shift() || null; shown = false;
-  if (!cur) { r.s = r.s || {}; r.s.a0 = 1; }
+  if (!cur) { r.s = r.s || {}; r.s.a0 = 1; checkBadges(); }
   save('srs'); save('main'); renderStage();
 }
 function addCard(deck, f, b, x) {
-  const k = String(f).trim().toLowerCase();
+  const k = String(f).trim().toLowerCase(); if (!k) return false;
   if (allCards().some(c => c.f.trim().toLowerCase() === k)) return false;
-  D.custom.cards.push({ id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), deck, f: String(f).slice(0, 160), b: String(b).slice(0, 200), x: String(x || '').slice(0, 300), mine: 1 });
+  D.custom.cards.push({ id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), deck, f: String(f).trim().slice(0, 160), b: String(b).trim().slice(0, 200), x: String(x || '').slice(0, 300), mine: 1 });
   save('custom'); return true;
 }
 
 /* ---------- voz: leer en voz alta y reconocer voz (del navegador) ---------- */
-/* Ojo: si el dispositivo no tiene una voz en inglés, el navegador lee el inglés con su voz en español
-   (la voz suena bien, pero la pronunciación sale en español). Por eso se espera a que carguen las voces,
-   se usa siempre una voz en inglés y, si no hay ninguna, se avisa cómo instalarla. */
-let voices = [], allVoices = [], voiceWait = null, warnedVoice = false;
+/* Si el dispositivo no tiene una voz en inglés, el navegador lee el inglés con su voz en español.
+   Por eso se espera a que carguen las voces, se usa siempre una voz en inglés y, si no hay, se avisa. */
+let voices = [], allVoices = [], voiceWait = null, warnedVoice = false, voicesSettled = false;
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const hasTTS = 'speechSynthesis' in window;
 const isEnglish = v => /^en([-_]|$)|^eng/i.test(String(v.lang || '').trim());
 function loadVoices() { try { allVoices = speechSynthesis.getVoices() || []; voices = allVoices.filter(isEnglish); } catch (e) { allVoices = []; voices = []; } }
-let voicesSettled = false;
-if (hasTTS) { loadVoices(); try { speechSynthesis.addEventListener('voiceschanged', () => { loadVoices(); if (voices.length) voicesSettled = true; if (['progreso', 'practicar', 'aprender', 'tarjetas'].includes(view) && !SH) render(); }); } catch (e) {} setTimeout(() => { voicesSettled = true; if (noEnglishVoice() && ['progreso', 'practicar', 'aprender', 'tarjetas'].includes(view)) render(); }, 3000); }
-/* La lista de voces llega tarde: en celulares puede venir vacía al inicio, y en Edge las voces en
-   inglés llegan después de las voces en español del sistema. Se espera hasta 3 s la primera vez. */
+const VOICE_VIEWS = ['progreso', 'practicar', 'aprender', 'tarjetas'];
+if (hasTTS) {
+  loadVoices();
+  try { speechSynthesis.addEventListener('voiceschanged', () => { loadVoices(); if (voices.length) voicesSettled = true; if (VOICE_VIEWS.includes(view) && !SH && !busyView()) render(); }); } catch (e) {}
+  setTimeout(() => { voicesSettled = true; if (noEnglishVoice() && VOICE_VIEWS.includes(view) && !busyView()) render(); }, 3000);
+}
 function ensureVoices() {
   if (!hasTTS) return Promise.resolve();
   loadVoices(); if (voices.length || voicesSettled) return Promise.resolve();
-  if (!voiceWait) voiceWait = new Promise(res => {
-    const t0 = Date.now();
-    const check = () => { loadVoices(); if (voices.length || Date.now() - t0 > 3000) { voicesSettled = true; res(); } else setTimeout(check, 150); };
-    check();
-  });
+  if (!voiceWait) voiceWait = new Promise(res => { const t0 = Date.now(); const check = () => { loadVoices(); if (voices.length || Date.now() - t0 > 3000) { voicesSettled = true; res(); } else setTimeout(check, 150); }; check(); });
   return voiceWait;
 }
 const noEnglishVoice = () => hasTTS && voicesSettled && allVoices.length > 0 && voices.length === 0;
@@ -163,14 +222,12 @@ function say(text, rate) {
     } catch (e) { res(); }
   }));
 }
-/* cómo instalar una voz en inglés según el dispositivo */
 const ua = navigator.userAgent || '';
 const voiceHelp = () => /iPhone|iPad|iPod/i.test(ua) ? 'En el iPhone: Ajustes → Accesibilidad → Contenido leído → Voces → Inglés, y descarga una voz (por ejemplo, Samantha). Luego cierra y vuelve a abrir Ruta.'
   : /Android/i.test(ua) ? 'En Android: abre los Ajustes del teléfono y busca "Texto a voz" (en Samsung está en Administración general → Idioma → Texto a voz). Elige como motor "Servicios de voz de Google", toca el engrane → Instalar datos de voz → English (United States) y descarga una voz. Luego cierra y vuelve a abrir Ruta.'
   : 'En Windows: Configuración → Hora e idioma → Voz → Agregar voces → English (United States). En Chrome también puedes usar la voz "Google US English". Luego recarga Ruta.';
 const voiceNote = () => noEnglishVoice() ? `<p class="banner">Tu dispositivo no tiene una voz en inglés instalada, por eso las frases suenan con pronunciación en español. <a href="#progreso-voz">Cómo instalarla</a></p>` : '';
 function stopSay() { try { speechSynthesis.cancel(); } catch (e) {} }
-/* reconocimiento de voz en inglés; llama onText(texto, final) y onEnd(texto, error) una sola vez */
 let REC = null;
 function listen(opts) {
   if (!SR) return false;
@@ -185,7 +242,6 @@ function listen(opts) {
 }
 const stopListen = () => { try { REC && REC.stop(); } catch (e) {} };
 const micErr = e => e === 'not-allowed' || e === 'service-not-allowed' ? 'Permite el micrófono para esta página.' : e === 'no-speech' ? 'No se escuchó nada. Intenta otra vez, más cerca del micrófono.' : e === 'network' ? 'El reconocimiento de voz necesita internet.' : 'No se pudo usar el micrófono.';
-/* grabar y escuchar tu voz, para navegadores sin reconocimiento */
 let MR = null;
 async function recToggle(onDone) {
   if (MR) { MR.stop(); return; }
@@ -198,96 +254,94 @@ async function recToggle(onDone) {
   } catch (e) { MR = null; toast('No se pudo usar el micrófono.'); }
 }
 const canRecord = !!(navigator.mediaDevices && window.MediaRecorder);
-/* comparar palabras */
 const expand = s => String(s).toLowerCase().replace(/[’‘]/g, "'").replace(/\bcan't\b/g, 'can not').replace(/\bwon't\b/g, 'will not').replace(/n't\b/g, ' not').replace(/'m\b/g, ' am').replace(/'re\b/g, ' are').replace(/'ll\b/g, ' will').replace(/'ve\b/g, ' have').replace(/'d\b/g, ' would');
 const words = s => String(s).toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9'\s-]/g, ' ').replace(/(^|\s)['-]+|['-]+(\s|$)/g, ' ').split(/\s+/).filter(Boolean);
 function lcs(a, b) {
-  const n = a.length, m = b.length, T = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) T[i][j] = a[i] === b[j] ? T[i + 1][j + 1] + 1 : Math.max(T[i + 1][j], T[i][j + 1]);
+  const n = a.length, m = b.length, T2 = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) T2[i][j] = a[i] === b[j] ? T2[i + 1][j + 1] + 1 : Math.max(T2[i + 1][j], T2[i][j + 1]);
   const hit = new Array(n).fill(false); let i = 0, j = 0;
-  while (i < n && j < m) { if (a[i] === b[j]) { hit[i] = true; i++; j++; } else if (T[i + 1][j] >= T[i][j + 1]) i++; else j++; }
+  while (i < n && j < m) { if (a[i] === b[j]) { hit[i] = true; i++; j++; } else if (T2[i + 1][j] >= T2[i][j + 1]) i++; else j++; }
   return hit;
 }
-/* dictado: compara lo escrito con la frase original, palabra por palabra */
 function diffTyped(target, typed) {
   const tw = String(target).split(/\s+/).filter(Boolean), tn = tw.map(w => words(w).join(' ')), hit = lcs(tn, words(typed));
   const good = tn.filter((w, i) => !w || hit[i]).length;
   return { html: tw.map((w, i) => `<span class="${!tn[i] || hit[i] ? 'w-ok' : 'w-miss'}">${esc(w)}</span>`).join(' '), score: tw.length ? Math.round(good / tw.length * 100) : 0 };
 }
-/* pronunciación: compara lo reconocido (con contracciones expandidas) */
 function diffSpoken(target, heard) {
   const tw = words(expand(target)), hit = lcs(tw, words(expand(heard)));
   return { html: tw.map((w, i) => `<span class="${hit[i] ? 'w-ok' : 'w-miss'}">${esc(w)}</span>`).join(' '), score: tw.length ? Math.round(hit.filter(Boolean).length / tw.length * 100) : 0 };
 }
 
 /* ---------- Python en el navegador (Pyodide en un Web Worker) ---------- */
-const PY = { w: null, ready: false, seq: 0, pending: null, timer: 0 };
+const PYR = { w: null, ready: false, seq: 0, pending: null, timer: 0 };
 function pyWorker() {
-  if (PY.w) return PY.w;
-  const w = new Worker('js/py-worker.js'); PY.w = w; PY.ready = false;
+  if (PYR.w) return PYR.w;
+  const w = new Worker('js/py-worker.js'); PYR.w = w; PYR.ready = false;
   w.onmessage = e => {
     const m = e.data;
-    if (m.type === 'ready') { PY.ready = true; if (PY.pending) { PY.pending.onOut('', 'clear'); armTimer(); } return; }
-    const p = PY.pending; if (!p || m.id !== p.id) return;
+    if (m.type === 'ready') { PYR.ready = true; if (PYR.pending) { PYR.pending.onOut('', 'clear'); armTimer(); } return; }
+    const p = PYR.pending; if (!p || m.id !== p.id) return;
     if (m.type === 'out') p.onOut(m.text);
-    else if (m.type === 'done') { clearTimeout(PY.timer); PY.pending = null; p.resolve(m); }
+    else if (m.type === 'done') { clearTimeout(PYR.timer); PYR.pending = null; p.resolve(m); }
   };
-  w.onerror = () => { const p = PY.pending; PY.pending = null; try { w.terminate(); } catch (e) {} PY.w = null; PY.ready = false; clearTimeout(PY.timer); if (p) p.resolve({ ok: false, out: '', error: 'No se pudo cargar Python. La primera vez necesitas internet; después funciona sin conexión.' }); };
+  w.onerror = () => { const p = PYR.pending; PYR.pending = null; try { w.terminate(); } catch (e) {} PYR.w = null; PYR.ready = false; clearTimeout(PYR.timer); if (p) p.resolve({ ok: false, out: '', error: 'No se pudo cargar Python. La primera vez necesitas internet; después funciona sin conexión.' }); };
   return w;
 }
 function armTimer() {
-  clearTimeout(PY.timer);
-  PY.timer = setTimeout(() => { const p = PY.pending; if (!p) return; try { PY.w.terminate(); } catch (e) {} PY.w = null; PY.ready = false; PY.pending = null; p.resolve({ ok: false, out: '', timeout: true, error: 'Tiempo agotado (10 segundos). ¿Hay un bucle infinito? Python se reinició.' }); }, 10000);
+  clearTimeout(PYR.timer);
+  PYR.timer = setTimeout(() => { const p = PYR.pending; if (!p) return; try { PYR.w.terminate(); } catch (e) {} PYR.w = null; PYR.ready = false; PYR.pending = null; p.resolve({ ok: false, out: '', timeout: true, error: 'Tiempo agotado (10 segundos). ¿Hay un bucle infinito? Python se reinició.' }); }, 10000);
 }
 function runPy(code, stdin, test, onOut) {
   return new Promise(resolve => {
-    if (PY.pending) { resolve({ ok: false, out: '', error: 'Espera a que termine la ejecución anterior.' }); return; }
-    const w = pyWorker(), id = ++PY.seq;
-    PY.pending = { id, resolve, onOut: onOut || (() => {}) };
-    if (PY.ready) armTimer(); else PY.pending.onOut('Cargando Python… (la primera vez descarga unos 10 MB)\n', 'loading');
+    if (PYR.pending) { resolve({ ok: false, out: '', error: 'Espera a que termine la ejecución anterior.' }); return; }
+    const w = pyWorker(), id = ++PYR.seq;
+    PYR.pending = { id, resolve, onOut: onOut || (() => {}) };
+    if (PYR.ready) armTimer(); else PYR.pending.onOut('Cargando Python… (la primera vez descarga unos 10 MB)\n', 'loading');
     w.postMessage({ id, code, stdin: stdin || '', test: test || '' });
   });
 }
 
 /* ---------- temporizador ---------- */
 const T = { on: false, run: false, key: '', end: 0, left: 0, acc: 0, t0: 0, rang: false, iv: 0 }; let AC = null;
+const BLOCKN = { a: 'Bloque A · Inglés diario', b: 'Bloque B · Lección', c: 'Bloque C · Actividad' };
 function beep() { try { if (!AC) return; const o = AC.createOscillator(), g = AC.createGain(); o.frequency.value = 880; g.gain.value = .08; o.connect(g); g.connect(AC.destination); o.start(); o.stop(AC.currentTime + .35); } catch (e) {} }
 const elapsed = () => T.acc + (T.run ? Date.now() - T.t0 : 0);
 function startTimer(b) {
   if (T.on && T.key === b) { pauseTimer(); return; }
   try { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); AC.resume && AC.resume(); } catch (e) {}
-  const ms = planned(b) * 60000; Object.assign(T, { on: true, run: true, key: b, left: ms, end: Date.now() + ms, acc: 0, t0: Date.now(), rang: false });
+  const ms = PLAN[b] * 60000; Object.assign(T, { on: true, run: true, key: b, left: ms, end: Date.now() + ms, acc: 0, t0: Date.now(), rang: false });
   clearInterval(T.iv); T.iv = setInterval(tick, 500); tick(); if (view === 'hoy') render();
 }
 function pauseTimer() { if (!T.on) return; if (T.run) { T.left = T.end - Date.now(); T.acc += Date.now() - T.t0; T.run = false; } else { T.end = Date.now() + T.left; T.t0 = Date.now(); T.run = true; } tick(); if (view === 'hoy') render(); }
-function stopTimer() { clearInterval(T.iv); T.on = false; T.run = false; T.key = ''; $('#tbar').hidden = true; if (view === 'hoy') render(); }
+function stopTimer(quiet) { clearInterval(T.iv); T.on = false; T.run = false; T.key = ''; $('#tbar').hidden = true; if (!quiet && view === 'hoy') render(); }
 function tick() {
   $('#tbar').hidden = false; const rem = T.run ? T.end - Date.now() : T.left, s = Math.max(0, Math.ceil(rem / 1000));
   $('#ttime').textContent = Math.floor(s / 60) + ':' + pad(s % 60);
-  $('#tlabel').textContent = rem <= 0 ? 'Tiempo cumplido: marca el bloque como completado' : (T.key === 'a' ? 'Bloque A · Inglés diario' : 'Bloque B · ' + DAYS[dow(today())].t) + (T.run ? '' : ' · en pausa');
+  $('#tlabel').textContent = rem <= 0 ? 'Tiempo cumplido' : BLOCKN[T.key] + (T.run ? '' : ' · en pausa');
   $('#tpause').textContent = T.run ? 'Pausar' : 'Seguir';
+  $('#tfin').textContent = T.key === 'a' ? 'Completar' : 'Terminar';
   if (rem <= 0 && !T.rang) { T.rang = true; beep(); setTimeout(beep, 450); }
 }
-function complete(b) {
-  if (!b) return; const t = today(), r = day(t, 1);
-  if (r[b]) { delete r[b]; if (b === 'b') delete r.bt; save('main'); render(); return; }
-  const el = T.on && T.key === b ? elapsed() : 0;
-  r[b] = el >= 60000 ? Math.round(el / 60000) : planned(b); if (b === 'b') r.bt = DAYS[dow(t)].k;
-  if (T.on && T.key === b) stopTimer();
-  save('main'); render();
-  toast(r.a && (r.b || r.mm) ? 'Día cumplido. Nos vemos mañana.' : 'Bloque completado');
+function completeA() {
+  const t = today(), r = day(t, 1);
+  if (r.a) { delete r.a; save('main'); render(); return; }
+  const el = T.on && T.key === 'a' ? elapsed() : 0;
+  r.a = el >= 60000 ? Math.round(el / 60000) : PLAN.a; addXP(10);
+  if (T.on && T.key === 'a') stopTimer(true);
+  save('main'); checkBadges(); render(); toast('Bloque A completado · +10 XP');
 }
 
 /* ---------- escucha y repite (desde Hoy) ---------- */
 let SH = null;
 function shadowList() {
-  const L = RUTA.W[clampW(weekOf(today()))], fromWeek = L && L.en && L.en.ex ? L.en.ex.map(x => x[0]) : [];
+  const L = RUTA.W[curUnit()], fromUnit = L && L.en && L.en.ex ? L.en.ex.map(x => x[0]) : [];
   const c = D.srs.c, seen = allCards().filter(k => k.deck !== 'py' && c[k.id] && k.x).map(k => k.x);
-  return shuffle(fromWeek, dn(today())).slice(0, 3).concat(shuffle(seen.length ? seen : BASE.filter(k => k.deck === 'en').map(k => k.x), dn(today()) + 7).slice(0, 2));
+  return shuffle(fromUnit, dn(today())).slice(0, 3).concat(shuffle(seen.length ? seen : BASE.filter(k => k.deck === 'en').map(k => k.x), dn(today()) + 7).slice(0, 2));
 }
 async function shadow() {
   if (SH) return; const run = { stop: false }; SH = run; const list = shadowList(), sh = $('#sheet'); sh.hidden = false;
-  if (!hasTTS) { $('#shst').textContent = 'Tu navegador no puede leer en voz alta: lee tú cada frase'; }
+  if (!hasTTS) $('#shst').textContent = 'Tu navegador no puede leer en voz alta: lee tú cada frase';
   for (let i = 0; i < list.length && !run.stop; i++) {
     $('#shn').textContent = 'Frase ' + (i + 1) + ' de ' + list.length; $('#shtx').textContent = list[i];
     if (hasTTS) { $('#shst').textContent = 'Escucha…'; await say(list[i]); if (run.stop) break; }
@@ -311,38 +365,47 @@ function md(lines) {
   flush(); return h;
 }
 
-/* ---------- vistas ---------- */
+/* ---------- vista Hoy ---------- */
+const dotAuto = (b, done, act) => `<li class="stop${done ? ' done' : ''}"><span class="dot" aria-hidden="true">${done ? CHECK : ''}</span><div><b>${esc(b)}${done ? '<span class="sr"> (hecho)</span>' : ''}</b>${act || ''}</div></li>`;
 const stop = (k, b, act, done) => `<li class="stop${done ? ' done' : ''}"><button class="dot" data-act="step" data-k="${k}" aria-pressed="${done}" aria-label="Marcar paso: ${esc(b)}">${done ? CHECK : ''}</button><div><b>${esc(b)}</b>${act || ''}</div></li>`;
 function vHoy() {
-  const t = today(), w = weekOf(t), wc = clampW(w), Wd = wk(w), ph = phaseOf(wc), r = day(t), s = r.s || {}, dt = DAYS[dow(t)], tr = TRACK[dt.k], st = stats(), info = pick('all');
-  const p = t.split('-').map(Number);
-  const col = tr === 'sw' ? 'var(--sw)' : tr === 'en' ? 'var(--en)' : 'var(--ink)';
-  const topic = tr === 'sw' ? Wd.sw : tr === 'en' ? Wd.en : dt.k === 'bridge' ? Wd.sw : Wd.sw + ' · ' + Wd.en;
-  const links = tr === 'sw' ? RES[ph.res] : tr === 'en' ? RES.en : dt.k === 'bridge' ? [['Videos en inglés: ' + Wd.q, 'https://www.youtube.com/results?search_query=' + encodeURIComponent(Wd.q)]] : [];
-  const tl = b => T.on && T.key === b ? (T.run ? 'Pausar' : 'Seguir') : 'Iniciar ' + planned(b) + ':00';
-  const block = (b, cls, c, badge, title, sub, top, steps, lk, done, faded) => `<article class="blk ${cls}${faded ? ' faded' : ''}" style="--c:${c}">
-  <header><span class="badge">${badge}</span><div><h2>${esc(title)}</h2><p>${esc(sub)}</p></div>${done ? `<span class="state">Hecho · ${done} min</span>` : ''}</header>
-  ${top ? `<p class="topic">${esc(top)}</p>` : ''}
-  <ol class="stops">${steps.map(x => stop(x[0], x[1], x[2], !!s[x[0]] || !!done)).join('')}</ol>
-  ${lk.length ? `<p class="links">${lk.map(([l, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(l)}</a>`).join('')}</p>` : ''}
-  <footer><button class="btn" data-act="timer" data-b="${b}"${done ? ' disabled' : ''}>${tl(b)}</button><button class="btn ghost" data-act="done" data-b="${b}">${done ? 'Marcar pendiente' : 'Completar'}</button></footer></article>`;
-  const A = block('a', '', 'var(--en)', 'A', 'Inglés diario', '10 min · todos los días', '', [
-    ['a0', 'Tarjetas del día: ' + info.due.length + ' por repasar, ' + info.fresh.length + ' nuevas', '<a class="btn ghost sm" href="#tarjetas">Abrir tarjetas</a>'],
-    ['a1', 'Escucha y repite 5 frases en voz alta, imitando ritmo y pronunciación', '<button class="btn ghost sm" data-act="shadow">Escuchar frases</button>']], [], r.a, false);
-  const B = block('b', tr === 'mix' ? 'mix' : '', col, 'B', dt.t, dt.m + ' min' + (r.mm ? ' · opcional hoy (modo mínimo)' : ''), topic,
-    dt.s.map((x, i) => ['b' + i, x[0], x[1] ? `<a class="btn ghost sm" href="${x[1]}">${x[2]}</a>` : '']), links, r.b, !!r.mm && !r.b);
-  const note = w < 1 ? `<p class="banner">Tu plan empieza el ${fmt(start())}. Puedes adelantar las tarjetas y la primera lección.</p>` : w > NW ? `<p class="banner">Completaste las ${NW} semanas del plan. Revisa la lección de la semana 54 para elegir tu siguiente ruta.</p>` : '';
-  const doneDay = r.a && (r.b || r.mm);
-  return `<div class="vhead"><div><h1>${DIA[dow(t)]} ${p[2]} de ${MESL[p[1] - 1]}</h1><p class="meta">Semana ${wc} de ${NW} · Fase ${ph.i}: ${esc(ph.name)}</p></div>
-  <div class="chips"><span class="chip">Consistencia ${st.cons}%</span><span class="chip">Racha ${st.streak} ${st.streak === 1 ? 'día' : 'días'}</span><button class="chip${r.mm ? ' on' : ''}" data-act="mm" aria-pressed="${!!r.mm}">Modo mínimo</button></div></div>
-  ${note}${doneDay ? '<p class="banner">Día cumplido. Lo importante ahora: no fallar dos días seguidos.</p>' : ''}
-  ${extrasHtml(w)}
-  <div class="blocks">${A}${B}</div>`;
+  const t = today(), r = day(t), s = r.s || {}, st = stats(), info = pick('all'), cl = curLesson(), u = curUnit(), ph = phaseOf(u), p = t.split('-').map(Number);
+  const tl = b => T.on && T.key === b ? (T.run ? 'Pausar' : 'Seguir') : 'Temporizador ' + PLAN[b] + ' min';
+  const lv = level(D.main.xp), lvFrom = lvlFloor(lv), lvTo = lvlFloor(lv + 1), pct = Math.round(((D.main.xp || 0) - lvFrom) / (lvTo - lvFrom) * 100);
+  const head = `<div class="vhead"><div><h1>${DIA[dow(t)]} ${p[2]} de ${MESL[p[1] - 1]}</h1><p class="meta">Unidad ${u} de ${NW} · Fase ${ph.i}: ${esc(ph.name)} · ${nLes()} de ${NL} lecciones</p></div>
+  <div class="chips"><span class="chip">Racha ${st.streak} ${st.streak === 1 ? 'día' : 'días'}</span><span class="chip lvchip" title="${D.main.xp || 0} XP">Nivel ${lv}<span class="lvl"><i style="width:${pct}%"></i></span></span><button class="chip${r.mm ? ' on' : ''}" data-act="mm" aria-pressed="${!!r.mm}">Modo mínimo</button></div></div>`;
+  /* bloque A */
+  const A = `<article class="blk" style="--c:var(--en)"><header><span class="badge">A</span><div><h2>Inglés diario</h2><p>10 min · todos los días</p></div>${r.a ? `<span class="state">Hecho · ${r.a} min</span>` : ''}</header>
+  <ol class="stops">${stop('a0', 'Tarjetas del día: ' + info.due.length + ' por repasar, ' + info.fresh.length + ' nuevas', '<a class="btn ghost sm" href="#tarjetas">Abrir tarjetas</a>', !!s.a0 || !!r.a)}${stop('a1', 'Escucha y repite 5 frases en voz alta', '<button class="btn ghost sm" data-act="shadow">Escuchar frases</button>', !!s.a1 || !!r.a)}</ol>
+  <footer><button class="btn" data-act="timer" data-b="a"${r.a ? ' disabled' : ''}>${tl('a')}</button><button class="btn ghost" data-act="doneA">${r.a ? 'Marcar pendiente' : 'Completar'}</button></footer></article>`;
+  /* bloque B: la siguiente lección pendiente */
+  let B;
+  const todayLes = ORDER.filter(k => D.main.les[k] === t);
+  if (!cl) B = `<article class="blk" style="--c:var(--ok)"><header><span class="badge">B</span><div><h2>¡Completaste las ${NL} lecciones!</h2><p>Sigue con repaso y actividades</p></div></header><p class="topic">Usa "Repaso de lecciones" en Practicar para no olvidar lo aprendido.</p><footer><a class="btn" href="#practicar-repaso">Repasar</a></footer></article>`;
+  else {
+    const L = RUTA.W[cl.u][cl.tr], ls = lessonStatus(cl.u, cl.tr), Wd = wk(cl.u), en = cl.tr === 'en';
+    const doneToday = todayLes.length > 0;
+    const steps = [dotAuto(en ? 'Lee la lección y escucha los ejemplos' : 'Lee la lección y ejecuta el ejemplo', ls.seen),
+      dotAuto('Ejercicios (' + (L.q || []).length + ' preguntas)', ls.ex)];
+    if (ls.hasTask) steps.push(dotAuto('Reto de código', ls.task, ls.task && !ls.taskPassed ? '<p class="meta" style="margin:2px 0">Lo dejaste para después: está en Retos pendientes.</p>' : ''));
+    B = `<article class="blk${r.mm && !doneToday ? ' faded' : ''}" style="--c:${en ? 'var(--en)' : 'var(--sw)'}"><header><span class="badge">B</span><div><h2>${doneToday ? 'Siguiente lección (opcional)' : 'Lección de hoy'}</h2><p>~15 min · lección ${cl.i + 1} de ${NL}${r.mm ? ' · opcional hoy' : ''}</p></div>${doneToday ? `<span class="state">Hoy: ${todayLes.length} ✓</span>` : ''}</header>
+    <p class="topic">${en ? 'Inglés' : 'Software'} · Unidad ${cl.u}: ${esc(en ? Wd.en : Wd.sw)}</p>
+    <ol class="stops">${steps.join('')}</ol>
+    ${doneToday ? '<p class="links" style="color:var(--mute)">Ya cumpliste la lección de hoy. Si tienes tiempo y ganas, puedes adelantar la siguiente.</p>' : '<p class="links" style="color:var(--mute)">Si hoy no la terminas, mañana sigue aquí: ninguna lección se salta.</p>'}
+    <footer><a class="btn" href="#aprender-${cl.k}">${ls.seen || ls.ex ? 'Continuar lección' : 'Empezar lección'}</a><button class="btn ghost" data-act="timer" data-b="b">${tl('b')}</button></footer></article>`;
+  }
+  /* bloque C: actividad del día */
+  const ta = todayAct(), A2 = ACT_BY[ta];
+  const C = `<article class="blk${r.mm && !r.c ? ' faded' : ''}" style="--c:var(--ink)"><header><span class="badge">C</span><div><h2>Actividad del día</h2><p>~15 min · para practicar jugando${r.mm ? ' · opcional hoy' : ''}</p></div>${r.c ? `<span class="state">Hecho · ${r.c} min</span>` : ''}</header>
+  <p class="topic">${esc(A2.n)}</p><p class="links" style="color:var(--mute);padding-top:4px">${esc(A2.d)}</p>
+  <footer><a class="btn" href="#practicar-${ta}">Empezar</a><a class="btn ghost" href="#practicar">Elegir otra</a><button class="btn ghost" data-act="timer" data-b="c">${tl('c')}</button></footer></article>`;
+  const doneDay = r.a && (todayLes.length || r.mm);
+  return head + `${doneDay ? '<p class="banner">Día cumplido. Lo importante ahora: no fallar dos días seguidos.</p>' : ''}${extrasHtml(u)}<div class="blocks">${A}${B}${C}</div>`;
 }
-const extrasDue = w => { const ex = []; for (let k = 1; k <= Math.min(w, NW); k++) { if (WK[k - 1].x && (k === w || !D.main.topics['x' + k])) ex.push(k); } return ex; };
-const extrasHtml = w => extrasDue(w).map(k => { const x = WK[k - 1].x; return `<label class="extra"><input type="checkbox" data-act="topic" data-k="x${k}"${D.main.topics['x' + k] ? ' checked' : ''}><span><b>${k === w ? 'Esta semana' : 'Pendiente de la semana ' + k}:</b> ${esc(x)}${/EF SET/.test(x) ? ' <a href="https://www.efset.org" target="_blank" rel="noopener">Abrir EF SET</a>' : ''}</span></label>`; }).join('');
+const extrasDue = u => { const ex = []; for (let k = 1; k <= Math.min(u, NW); k++) { if (WK[k - 1].x && !D.main.topics['x' + k]) ex.push(k); } return ex; };
+const extrasHtml = u => extrasDue(u).map(k => { const x = WK[k - 1].x; return `<label class="extra"><input type="checkbox" data-act="topic" data-k="x${k}"><span><b>Pendiente (unidad ${k}):</b> ${esc(x)}${/EF SET/.test(x) ? ' <a href="https://www.efset.org" target="_blank" rel="noopener">Abrir EF SET</a>' : ''}</span></label>`; }).join('');
 
-/* --- Aprender --- */
+/* ---------- vista Aprender ---------- */
 let aw = null, atr = 'en', scrollTarget = '';
 const QZ = {};
 function quizHtml(key, qs) {
@@ -353,47 +416,52 @@ function quizHtml(key, qs) {
     return `<li><p class="q">${inl(q[1])}</p><div class="gapr"><label class="sr" for="g-${key}-${i}">Tu respuesta</label><input id="g-${key}-${i}" autocomplete="off" autocapitalize="off" spellcheck="false" value="${a ? esc(a.v) : ''}"${a ? ' disabled' : ''} data-gap="${key}|${i}"><button class="btn sm" data-act="gap" data-k="${key}" data-i="${i}"${a ? ' disabled' : ''}>Revisar</button></div>${fb}</li>`;
   }).join('');
   const prev = D.main.ex[key];
-  const foot = answered === qs.length ? `<div class="score"><span>Resultado: ${good} de ${qs.length}${good / qs.length >= 0.8 ? ' · tema dominado' : ' · repasa la lección y vuelve a intentarlo'}</span><button class="btn ghost sm" data-act="qreset" data-k="${key}">Reintentar</button></div>` : prev ? `<p class="meta">Tu último resultado: ${prev.s} de ${prev.n} (${fmt(prev.d)}).</p>` : '';
+  const foot = answered === qs.length ? `<div class="score"><span>Resultado: ${good} de ${qs.length}${good / qs.length >= 0.8 ? ' · ¡muy bien!' : ' · repasa la lección y vuelve a intentarlo'}</span><button class="btn ghost sm" data-act="qreset" data-k="${key}">Reintentar</button></div>` : prev ? `<p class="meta">Tu último resultado: ${prev.s} de ${prev.n} (${fmt(prev.d)}).</p>` : '';
   return `<ol class="quiz" id="qz-${key}">${items}</ol>${foot}`;
 }
-function refreshQuiz(key) {
-  const [w, tr] = [parseInt(key, 10), key.replace(/^\d+/, '')], L = RUTA.W[w]; if (!L) return;
-  const box = $('#qbox-' + key); if (box) box.innerHTML = quizHtml(key, L[tr].q);
-}
+function refreshQuiz(key) { const { u, tr } = parseKey(key), L = RUTA.W[u]; if (!L) return; const box = $('#qbox-' + key); if (box) box.innerHTML = quizHtml(key, L[tr].q); }
 function answer(key, i, v, okk) {
-  const w = parseInt(key, 10), tr = key.replace(/^\d+/, ''), qs = RUTA.W[w][tr].q;
+  const { u, tr } = parseKey(key), qs = RUTA.W[u][tr].q;
   QZ[key] = QZ[key] || {}; if (QZ[key][i]) return; QZ[key][i] = { ok: okk, v };
+  if (okk) addXP(2);
   if (Object.keys(QZ[key]).length === qs.length) {
     const good = Object.values(QZ[key]).filter(x => x.ok).length, prev = D.main.ex[key];
     D.main.ex[key] = { s: good, n: qs.length, d: today(), best: Math.max(good, prev && prev.best || 0) };
-    if (good / qs.length >= 0.8) D.main.topics[(tr === 'en' ? 'e' : 's') + w] = 1;
-    save('main'); if (w === clampW(weekOf(today()))) autoStep(tr === 'en' ? '#aprender-en' : '#aprender-sw');
-    toast(good / qs.length >= 0.8 ? '¡Muy bien! ' + good + ' de ' + qs.length : good + ' de ' + qs.length + ': repasa y reintenta');
+    if (good / qs.length >= 0.8) D.main.topics[(tr === 'en' ? 'e' : 's') + u] = 1;
+    save('main');
+    if (tryComplete(u, tr)) { scrollTarget = 'donebox'; render(); return; }
+    toast(lessonStatus(u, tr).hasTask && !lessonStatus(u, tr).task ? 'Ejercicios listos: ahora el reto de código' : good + ' de ' + qs.length);
+    refreshQuiz(key); refreshDone(); return;
   }
-  refreshQuiz(key);
+  save('main'); refreshQuiz(key);
 }
 const normGap = s => String(s).toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').replace(/[.!?,;:]+$/, '').trim();
+function doneHtml() {
+  const s = lessonStatus(aw, atr), cl = curLesson(), idx = ORDER.indexOf(aw + atr), nx = ORDER[idx + 1];
+  if (s.done) return `<div class="lsec donebox"><p><b>Lección completada${D.main.les[s.k] !== today() ? ' el ' + fmt(D.main.les[s.k]) : ' hoy'}.</b>${s.hasTask && !s.taskPassed ? ' El reto quedó en Retos pendientes.' : ''}</p><div class="row">${cl ? `<a class="btn" href="#aprender-${cl.k}">${cl.k === nx ? 'Siguiente lección' : 'Ir a tu lección pendiente'}</a>` : ''}<a class="btn ghost" href="#hoy">Volver a Hoy</a></div></div>`;
+  if (s.ex && !s.task) return `<div class="lsec donebox"><p><b>Te falta el reto de código.</b> Si se te complica, puedes dejarlo para después: queda guardado en Retos pendientes y la lección cuenta como hecha.</p><div class="row"><button class="btn ghost" data-act="skiptask">Dejar el reto para después</button></div></div>`;
+  return '';
+}
+function refreshDone() { const b = $('#donebox'); if (b) b.innerHTML = doneHtml(); }
 function vAprender() {
-  const cw = clampW(weekOf(today())); if (aw == null) aw = cw;
-  const L = RUTA.W[aw] || {}, Wd = wk(aw), ph = phaseOf(aw), t = L[atr] || { b: [] }, key = aw + atr;
-  const head = `<div class="vhead"><div><h1>Aprender</h1><p class="meta">Semana ${aw} de ${NW} · Fase ${ph.i}: ${esc(ph.name)}${aw === cw ? ' · esta semana' : ''}</p></div>
-  <div class="weeknav"><button class="btn ghost sm" data-act="wk" data-d="-1" aria-label="Semana anterior"${aw <= 1 ? ' disabled' : ''}>‹</button><span class="chip">Semana ${aw}</span><button class="btn ghost sm" data-act="wk" data-d="1" aria-label="Semana siguiente"${aw >= NW ? ' disabled' : ''}>›</button>${aw !== cw ? '<button class="btn ghost sm" data-act="wk" data-d="0">Ir a esta semana</button>' : ''}</div></div>
-  <div class="seg" role="tablist">${[['en', 'Inglés'], ['sw', 'Software']].map(([k, l]) => `<button role="tab" aria-selected="${atr === k}" class="${atr === k ? 'on' : ''}" data-act="atr" data-t="${k}">${l}</button>`).join('')}</div>`;
-  const prev = D.main.ex[key];
+  const cl = curLesson(); if (aw == null) { aw = cl ? cl.u : NW; atr = cl ? cl.tr : 'en'; }
+  const L = RUTA.W[aw] || {}, Wd = wk(aw), ph = phaseOf(aw), t = L[atr] || { b: [] }, key = aw + atr, idx = ORDER.indexOf(key), s = lessonStatus(aw, atr);
+  if (!D.main.seen[key]) { D.main.seen[key] = 1; saveSoon('main'); }
+  const status = s.done ? 'Completada' : cl && cl.k === key ? 'Lección de hoy' : cl && idx > cl.i ? 'Próxima' : 'Pendiente';
+  const head = `<div class="vhead"><div><h1>Aprender</h1><p class="meta">Lección ${idx + 1} de ${NL} · Unidad ${aw} · Fase ${ph.i}: ${esc(ph.name)}</p></div>
+  <div class="weeknav"><button class="btn ghost sm" data-act="wk" data-d="-1" aria-label="Unidad anterior"${aw <= 1 ? ' disabled' : ''}>‹</button><span class="chip">Unidad ${aw}</span><button class="btn ghost sm" data-act="wk" data-d="1" aria-label="Unidad siguiente"${aw >= NW ? ' disabled' : ''}>›</button>${cl && cl.k !== key ? `<a class="btn ghost sm" href="#aprender-${cl.k}">Ir a mi lección</a>` : ''}</div></div>
+  <div class="seg" role="tablist">${[['en', 'Inglés'], ['sw', 'Software']].map(([k, l]) => `<button role="tab" aria-selected="${atr === k}" class="${atr === k ? 'on' : ''}" data-act="atr" data-t="${k}">${l}${D.main.les[aw + k] ? ' ✓' : ''}</button>`).join('')}</div>`;
   let body = `<section class="lsec"><h3>Lección</h3><div class="prose">${md(t.b)}</div></section>`;
   if (atr === 'en') {
-    body += `<section class="lsec"><h3>Ejemplos</h3>${voiceNote()}<ul class="exl">${(t.ex || []).map((x, i) => `<li><b>${esc(x[0])}</b><span>${esc(x[1])}</span><span class="acts"><button class="btn ghost sm" data-act="say" data-say="${esc(x[0])}" aria-label="Escuchar">Escuchar</button><button class="btn ghost sm" data-act="excard" data-i="${i}" aria-label="Agregar a tarjetas">+ Tarjeta</button></span></li>`).join('')}</ul>
-    <div class="row"><a class="btn ghost sm" href="#practicar-pronunciar">Practicar pronunciación</a><a class="btn ghost sm" href="#practicar-hablar">Responder preguntas en voz alta</a></div></section>`;
+    body += `<section class="lsec"><h3>Ejemplos</h3>${voiceNote()}<ul class="exl">${(t.ex || []).map((x, i) => `<li><b>${esc(x[0])}</b><span>${esc(x[1])}</span><span class="acts"><button class="btn ghost sm" data-act="say" data-say="${esc(x[0])}">Escuchar</button><button class="btn ghost sm" data-act="excard" data-i="${i}">+ Tarjeta</button></span></li>`).join('')}</ul></section>`;
   } else if (t.c) {
-    const runnable = !t.cl;
-    body += `<section class="lsec"><h3>Ejemplo de código</h3><pre class="code">${esc(t.c)}</pre>${runnable ? `<div class="row"><button class="btn sm" data-act="runex">Ejecutar ejemplo</button>${t.ci ? `<span class="meta">Entradas: ${esc(t.ci.replace(/\n/g, ' · '))}</span>` : ''}</div><pre class="console hidden" id="excon" aria-live="polite"></pre>` : '<p class="meta">Este ejemplo se ejecuta en la terminal de tu PC, no en la app.</p>'}</section>`;
+    body += `<section class="lsec"><h3>Ejemplo de código</h3><pre class="code">${esc(t.c)}</pre>${!t.cl ? `<div class="row"><button class="btn sm" data-act="runex">Ejecutar ejemplo</button>${t.ci ? `<span class="meta">Entradas: ${esc(t.ci.replace(/\n/g, ' · '))}</span>` : ''}</div><pre class="console hidden" id="excon" aria-live="polite"></pre>` : '<p class="meta">Este ejemplo se ejecuta en la terminal de tu PC, no en la app.</p>'}</section>`;
   }
   body += `<section class="lsec"><h3>Ejercicios</h3><div id="qbox-${key}">${quizHtml(key, t.q || [])}</div></section>`;
   if (atr === 'sw') {
     const task = t.task, saved = D.code['w' + aw], starter = task ? task.s : (t.c && !t.cl ? t.c : '# Escribe aquí tu código\n');
     const stdin = task ? (task.cases && task.cases[0] && task.cases[0].i) || '' : (t.ci || '');
-    const passed = D.main.task[aw];
-    body += `<section class="lsec" id="reto"><h3>${task ? 'Reto de código' : 'Editor de Python'}${passed ? ' · superado' : ''}</h3>
+    body += `<section class="lsec" id="reto"><h3>${task ? 'Reto de código' : 'Editor de Python'}${D.main.task[aw] ? ' · superado' : ''}</h3>
     ${task ? `<p class="task">${esc(task.p)}</p>` : '<p class="meta">Practica libremente: modifica el ejemplo o escribe tu propio programa.</p>'}
     <label for="ed">Tu código <span class="meta">(Tab agrega 4 espacios; Esc y luego Tab para salir del editor)</span></label>
     <textarea id="ed" class="editor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" rows="10">${esc(saved != null ? saved : starter)}</textarea>
@@ -403,8 +471,8 @@ function vAprender() {
     <pre id="con" class="console" aria-live="polite"><span class="dim">La salida de tu programa aparece aquí.</span></pre>
     <ul id="cases" class="cases"></ul></section>`;
   }
-  const c = atr === 'en' ? 'var(--en)' : 'var(--sw)';
-  return head + `<article class="lesson" style="--c:${c}"><header><h2>${esc(atr === 'en' ? Wd.en : Wd.sw)}</h2><p>${atr === 'en' ? 'Inglés' : 'Software'} · semana ${aw}${prev ? ' · ejercicios: ' + prev.s + ' de ' + prev.n : ''}</p></header>${body}</article>`;
+  body += `<div id="donebox">${doneHtml()}</div>`;
+  return head + `<article class="lesson" style="--c:${atr === 'en' ? 'var(--en)' : 'var(--sw)'}"><header><h2>${esc(atr === 'en' ? Wd.en : Wd.sw)}</h2><p>${atr === 'en' ? 'Inglés' : 'Software'} · unidad ${aw} · ${status}</p></header>${body}</article>`;
 }
 function conWrite(el, text, cls) { if (!el) return; const s = document.createElement('span'); if (cls) s.className = cls; s.textContent = text; el.appendChild(s); el.scrollTop = el.scrollHeight; }
 function friendly(err) {
@@ -435,16 +503,19 @@ async function checkTask() {
       const out = normOut(r.out || ''), lines = out.split('\n').filter(l => l.trim());
       const good = !r.error && (c.o != null ? out === normOut(c.o) : lines.length && lines[lines.length - 1].trim() === c.l.trim());
       if (!good) all = false;
-      const exp = c.o != null ? c.o : c.l, got = c.o != null ? out : (lines[lines.length - 1] || '');
-      res.push(good ? ['ok', 'Prueba ' + (i + 1) + (c.i ? ' (entradas: ' + c.i.replace(/\n/g, ', ') + ')' : '') + ': correcta'] : ['bad', 'Prueba ' + (i + 1) + (c.i ? ' (entradas: ' + c.i.replace(/\n/g, ', ') + ')' : '') + ': se esperaba\n' + exp + '\ny salió\n' + (r.error ? friendly(r.error) : got || '(nada)')]);
+      const exp = c.o != null ? c.o : c.l, got = c.o != null ? out : (lines[lines.length - 1] || ''), lab = 'Prueba ' + (i + 1) + (c.i ? ' (entradas: ' + c.i.replace(/\n/g, ', ') + ')' : '');
+      res.push(good ? ['ok', lab + ': correcta'] : ['bad', lab + ': se esperaba\n' + exp + '\ny salió\n' + (r.error ? friendly(r.error) : got || '(nada)')]);
       if (i === 0) { con.innerHTML = ''; conWrite(con, r.out || ''); if (r.error) conWrite(con, friendly(r.error), 'err'); }
     }
   }
   list.innerHTML = res.map(([k, m]) => `<li class="${k}" style="white-space:pre-wrap">${k === 'ok' ? '✓ ' : '✗ '}${esc(m)}</li>`).join('');
   if (all) {
-    const first = !D.main.task[aw]; D.main.task[aw] = today(); save('main');
-    if (aw === clampW(weekOf(today()))) autoStep('#aprender-reto');
-    conWrite(con, '\n¡Reto superado!', 'okt'); if (first) toast('¡Reto superado!');
+    const first = !D.main.task[aw]; D.main.task[aw] = today(); delete D.main.skipT[aw];
+    if (first) addXP(30);
+    save('main'); conWrite(con, '\n¡Reto superado!' + (first ? ' +30 XP' : ''), 'okt');
+    if (tryComplete(aw, 'sw')) { scrollTarget = 'donebox'; render(); return; }
+    if (first) toast('¡Reto superado! +30 XP');
+    checkBadges(); refreshDone();
   }
 }
 async function runExample() {
@@ -454,22 +525,22 @@ async function runExample() {
   if (r.error) conWrite(con, friendly(r.error), 'err');
 }
 
-/* --- Tarjetas --- */
+/* ---------- vista Tarjetas ---------- */
 function stageHtml() {
   const r = day(today());
   if (!cur) return `<div class="fc" style="--c:var(--ink)"><p class="front">Listo por hoy</p><p>Repasaste ${r.rv || 0} ${r.rv === 1 ? 'tarjeta' : 'tarjetas'} hoy. Cada tarjeta vuelve justo antes de que la olvides.</p><button class="btn" data-act="more">Aprender 5 nuevas más</button></div>`;
   const isEn = cur.deck !== 'py', s = D.srs.c[cur.id];
-  const G = [['Otra vez', 'var(--en)'], ['Difícil', 'var(--mute)'], ['Bien', 'var(--sw)'], ['Fácil', 'var(--ink)']];
+  const G2 = [['Otra vez', 'var(--en)'], ['Difícil', 'var(--mute)'], ['Bien', 'var(--sw)'], ['Fácil', 'var(--ink)']];
   return `<article class="fc${isEn ? '' : ' py'}" style="--c:${DCOL[cur.deck]}"><div class="fch"><span class="deck">${DECK[cur.deck]}${cur.mine ? ' · tuya' : ''}${s ? '' : ' · nueva'}</span><span>${Q.length + 1} en cola</span></div>
   <p class="front">${esc(cur.f)}</p>${isEn && hasTTS ? `<button class="btn ghost sm" data-act="say" data-say="${esc(cur.f)}">Escuchar</button>` : ''}
   ${shown ? `<div class="back">${esc(cur.b)}</div>${cur.x ? (isEn ? `<p class="ex">${esc(cur.x)} ${hasTTS ? `<button class="lnk" data-act="say" data-say="${esc(cur.x)}">Escuchar frase</button>` : ''}</p>` : `<pre class="code">${esc(cur.x)}</pre>`) : ''}` : ''}</article>
-  ${shown ? `<div class="grades">${G.map(([l, c], g) => `<button data-act="grade" data-g="${g}" style="--g:${c}">${l}<small>${ivl(nextState(s, g).i)}</small></button>`).join('')}</div>` : '<button class="btn big" data-act="reveal">Mostrar respuesta</button>'}
+  ${shown ? `<div class="grades">${G2.map(([l, c], g) => `<button data-act="grade" data-g="${g}" style="--g:${c}">${l}<small>${ivl(nextState(s, g).i)}</small></button>`).join('')}</div>` : '<button class="btn big" data-act="reveal">Mostrar respuesta</button>'}
   <p class="hint">Atajos: Espacio muestra la respuesta; 1 a 4 califica.</p>`;
 }
 function renderStage() { const el = $('#stage'); if (el) el.innerHTML = stageHtml(); else render(); }
 function vTarjetas() {
   if (!cur && !Q.length) buildQ();
-  const info = pick('all'), seen = Object.keys(D.srs.c).length, mine = D.custom.cards, Wd = wk(weekOf(today()));
+  const info = pick('all'), seen = Object.keys(D.srs.c).length, mine = D.custom.cards, Wd = wk(curUnit());
   const F = [['all', 'Todas'], ['en', 'Inglés'], ['tech', 'Técnico'], ['py', 'Python'], ['mine', 'Mías']];
   return `<div class="vhead"><div><h1>Tarjetas</h1><p class="meta">${info.due.length} por repasar · ${info.fresh.length} nuevas hoy · ${seen} vistas en total</p></div>
   <div class="chips" role="group" aria-label="Mazo">${F.map(([k, l]) => `<button class="chip${filt === k ? ' on' : ''}" data-act="filt" data-f="${k}" aria-pressed="${filt === k}">${l}</button>`).join('')}</div></div>
@@ -481,110 +552,53 @@ function vTarjetas() {
    <label for="cb">Reverso (significado o respuesta)</label><input id="cb" required maxlength="200" autocomplete="off">
    <label for="cx">Ejemplo (opcional)</label><input id="cx" maxlength="240" autocomplete="off">
    <div class="row"><button class="btn" type="submit">Agregar</button></div></form>
-  <div class="panel"><h2>Frases de la lección</h2><p class="meta">Agrega como tarjetas las frases de ejemplo de la lección de inglés de esta semana (${esc(Wd.en)}).</p><div class="row"><button class="btn" data-act="weekcards">Agregar frases de la semana</button></div></div></div>
+  <div class="panel"><h2>Frases de la lección</h2><p class="meta">Agrega como tarjetas las frases de ejemplo de la unidad ${curUnit()} (${esc(Wd.en)}).</p><div class="row"><button class="btn" data-act="weekcards">Agregar frases de la unidad</button></div></div></div>
   <details class="panel"><summary>Mis tarjetas (${mine.length})</summary>${mine.length ? `<ul class="mine">${mine.slice().reverse().map(k => `<li><span><b>${esc(k.f)}</b> · ${esc(k.b)} <small class="meta">${DECK[k.deck] || ''}</small></span><button class="lnk" data-act="delcard" data-id="${esc(k.id)}">Borrar</button></li>`).join('')}</ul>` : '<p class="meta">Todavía no agregas tarjetas propias.</p>'}</details>`;
 }
 
-/* --- Practicar --- */
-const PMODES = ['diario', 'dictado', 'pronunciar', 'hablar'];
-const PR = { dic: null, pro: null, hab: null };
-function sentencePool() {
-  const w = clampW(weekOf(today())), out = [];
-  for (let k = w; k >= Math.max(1, w - 2); k--) { const L = RUTA.W[k]; if (L && L.en.ex) L.en.ex.forEach(x => out.push({ en: x[0], es: x[1] })); }
-  const c = D.srs.c; allCards().filter(k => k.deck !== 'py' && c[k.id] && k.x && /^[A-Za-z]/.test(k.x)).forEach(k => out.push({ en: k.x, es: '' }));
-  return shuffle(out);
-}
-function vPracticar() {
-  const t = today(), w = clampW(weekOf(t)), Wd = wk(w);
-  const seg = `<div class="seg" role="tablist">${[['diario', 'Diario'], ['dictado', 'Dictado'], ['pronunciar', 'Pronunciar'], ['hablar', 'Hablar']].map(([k, l]) => `<button role="tab" aria-selected="${pmode === k}" class="${pmode === k ? 'on' : ''}" data-act="mode" data-m="${k}">${l}</button>`).join('')}</div>`;
-  const head = `<div class="vhead"><div><h1>Practicar inglés</h1><p class="meta">Tema de la semana: ${esc(Wd.en)}</p></div></div>`;
-  const noTTS = hasTTS ? voiceNote() : '<p class="banner">Tu navegador no puede leer en voz alta. Prueba con Chrome, Edge o Safari.</p>';
-  if (pmode === 'dictado') {
-    const S = PR.dic || (PR.dic = { list: sentencePool(), i: 0, res: null, n: 0, sum: 0 }), it = S.list[S.i % S.list.length];
-    return head + seg + noTTS + `<section class="pcard"><p class="lab">Dictado · frase ${S.i + 1}${S.n ? ` · promedio ${Math.round(S.sum / S.n)}%` : ''}</p>
-    <p class="meta">Escucha la frase y escríbela tal como la oyes.</p>
-    <div class="row" style="margin:0"><button class="btn" data-act="dplay">Escuchar</button><button class="btn ghost" data-act="dslow">Lento</button></div>
-    <label for="dtext">Lo que escuchaste</label><input id="dtext" autocomplete="off" autocapitalize="off" spellcheck="false"${S.res ? ' disabled' : ''} value="${S.res ? esc(S.res.typed) : ''}">
-    ${S.res ? `<p class="diff">${S.res.html}</p><p><b>${S.res.score}%</b>${it.es ? ' · ' + esc(it.es) : ''}</p><div class="row"><button class="btn" data-act="dnext">Siguiente frase</button></div>` : '<div class="row"><button class="btn" data-act="dcheck">Revisar</button><button class="btn ghost" data-act="dshow">No la entiendo: mostrar</button></div>'}</section>`;
-  }
-  if (pmode === 'pronunciar') {
-    const S = PR.pro || (PR.pro = { list: sentencePool(), i: 0, heard: '', res: null, audio: null, n: 0 }), it = S.list[S.i % S.list.length];
-    const rec = REC || MR;
-    const speak = SR ? `<button class="btn${rec ? ' rec' : ''}" data-act="pspeak">${rec ? 'Detener' : 'Hablar'}</button>` : canRecord ? `<button class="btn${rec ? ' rec' : ''}" data-act="precord">${rec ? 'Detener grabación' : 'Grabar mi voz'}</button>` : '';
-    return head + seg + noTTS + `<section class="pcard"><p class="lab">Pronunciación · frase ${S.i + 1}</p><p class="say">${esc(it.en)}</p>${it.es ? `<p class="meta">${esc(it.es)}</p>` : ''}
-    <div class="row" style="margin:0"><button class="btn ghost" data-act="pplay">Escuchar modelo</button><button class="btn ghost" data-act="pslow">Lento</button>${speak}</div>
-    ${!SR ? '<p class="meta">Tu navegador no reconoce voz (funciona en Chrome y Edge con internet). Puedes grabarte y comparar con el modelo.</p>' : ''}
-    ${S.heard || REC ? `<p class="heard">${S.heard ? 'Escuché: “' + esc(S.heard) + '”' : 'Escuchando…'}</p>` : ''}${S.res ? `<p class="diff">${S.res.html}</p><p><b>${S.res.score}%</b> de las palabras reconocidas${S.res.score >= 80 ? ' · ¡muy bien!' : ' · escucha el modelo y repite'}</p>` : ''}
-    ${S.audio ? `<audio controls src="${S.audio}"></audio>` : ''}
-    <div class="row"><button class="btn ghost" data-act="pnext">Siguiente frase</button></div></section>`;
-  }
-  if (pmode === 'hablar') {
-    const L = RUTA.W[w], base = (L && L.en.talk) || [];
-    const S = PR.hab || (PR.hab = { list: base.slice(), i: 0, heard: '', model: false, audio: null, review: false });
-    const it = S.list[S.i % S.list.length] || ['Tell me about yourself.', "I'm a software engineer."];
-    const rec = REC || MR;
-    const speak = SR ? `<button class="btn${rec ? ' rec' : ''}" data-act="hspeak">${rec ? 'Detener' : 'Responder hablando'}</button>` : canRecord ? `<button class="btn${rec ? ' rec' : ''}" data-act="hrecord">${rec ? 'Detener grabación' : 'Grabar mi respuesta'}</button>` : '';
-    return head + seg + noTTS + `<section class="pcard"><p class="lab">Pregunta ${S.i % S.list.length + 1} de ${S.list.length}${S.review ? ' · repaso de semanas anteriores' : ' · esta semana'}</p><p class="say">${esc(it[0])}</p>
-    <div class="row" style="margin:0"><button class="btn ghost" data-act="hplay">Escuchar pregunta</button>${speak}</div>
-    <p class="meta">Responde en voz alta con 2 o 3 oraciones completas. Después compara con la respuesta modelo.</p>
-    ${S.heard || REC ? `<p class="heard">${S.heard ? 'Tu respuesta: “' + esc(S.heard) + '”' : 'Escuchando…'}</p>` : ''}${S.audio ? `<audio controls src="${S.audio}"></audio>` : ''}
-    ${S.model ? `<p class="lab">Respuesta modelo</p><p><b>${esc(it[1])}</b></p><div class="row" style="margin:0"><button class="btn ghost sm" data-act="say" data-say="${esc(it[1])}">Escuchar modelo</button><button class="btn ghost sm" data-act="talkcard">+ Tarjeta</button></div>` : '<div class="row" style="margin:0"><button class="btn ghost" data-act="hmodel">Ver respuesta modelo</button></div>'}
-    <div class="row"><button class="btn" data-act="hnext">Siguiente pregunta</button><button class="btn ghost" data-act="hreview">${S.review ? 'Solo esta semana' : 'Repasar semanas anteriores'}</button></div></section>`;
-  }
-  const P = PROMPTS[dn(t) % PROMPTS.length], months = Object.keys(D).filter(k => /^j\d{4}-\d{2}$/.test(k)).sort().reverse(), E = months.flatMap(k => (D[k].e || []).slice().reverse());
-  const draft = (() => { try { return localStorage.getItem('ruta-draft') || ''; } catch (e) { return ''; } })();
-  return head + seg + `<div class="grid2" style="margin-top:0"><section class="panel"><p class="lab">Pregunta de hoy</p><p class="prompt">${esc(P)}</p>${hasTTS ? `<button class="lnk" data-act="say" data-say="${esc(P)}">Escuchar pregunta</button>` : ''}
-   <label for="jtext">Tu respuesta: 3 a 5 oraciones en inglés</label><textarea id="jtext" rows="7">${esc(draft)}</textarea>
-   <p class="meta" id="jcount">${draft.trim() ? draft.trim().split(/\s+/).length : 0} palabras</p>
-   <div class="row">${SR ? `<button class="btn ghost${REC ? ' rec' : ''}" data-act="jmic">${REC ? 'Detener dictado' : 'Dictar'}</button>` : ''}<button class="btn" data-act="jsave">Guardar entrada</button><button class="btn ghost" data-act="jcopy">Copiar para corregir con una IA</button></div></section>
-   <section class="panel"><p class="lab">Antes de guardar, revisa</p><ul class="checklist"><li>¿Cada oración tiene sujeto y verbo? (I am, she works...)</li><li>¿Usaste -s con he / she / it en presente?</li><li>¿Usaste pasado para lo que ya pasó?</li><li>¿Empezaste con mayúscula y terminaste con punto?</li><li>¿Usaste algo del tema de la semana?</li></ul>
-   <p class="meta">Para que te corrijan: copia tu texto con el botón y pégalo en cualquier asistente de IA, o usa <a href="https://writeandimprove.com" target="_blank" rel="noopener">Write & Improve</a> (gratis).</p></section></div>
-  <details class="panel"><summary>Entradas anteriores (${E.length})</summary>${E.length ? E.map(e => `<div class="entry"><p class="lab">${fmt(e.d)} · ${esc(e.p)}</p><p>${esc(e.t)}</p></div>`).join('') : '<p class="meta">Aún no hay entradas.</p>'}</details>`;
-}
-
-/* --- Progreso --- */
+/* ---------- vista Progreso ---------- */
 const band = s => s <= 30 ? 'A1' : s <= 40 ? 'A2' : s <= 50 ? 'B1' : s <= 60 ? 'B2' : s <= 70 ? 'C1' : 'C2';
 let deferredInstall = null, pendingRestore = null, openSettings = false;
 const standalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
 function mapHtml() {
-  const t = today(), wc = clampW(weekOf(t)), cp = phaseOf(wc), tp = D.main.topics;
-  const pct = p => { let n = 0; for (let k = p.first; k <= p.last; k++) { if (tp['s' + k]) n++; if (tp['e' + k]) n++; } return Math.round(n / (p.w * 2) * 100); };
-  const range = p => { const a = fmtY(fromDn(Math.max(dn(start()), mon(start()) + (p.first - 1) * 7))), b = fmtY(weekRange(p.last)[1]); return a === b ? a : a + ' – ' + b; };
-  const tk = (k, x) => `<label class="tk"><input type="checkbox" data-act="topic" data-k="${k}"${tp[k] ? ' checked' : ''}><span>${esc(x)}</span></label>`;
-  const table = p => { let h = ''; for (let k = p.first; k <= p.last; k++) { const Wd = wk(k), rg = weekRange(k); h += `<tr class="${k === wc ? 'cur' : ''}"><td data-l="Semana"><b>${k}</b><small>${fmt(rg[0])} – ${fmt(rg[1])}</small></td><td data-l="Software">${tk('s' + k, Wd.sw)}</td><td data-l="Inglés">${tk('e' + k, Wd.en)}</td></tr>`; }
-    return `<div class="scroll"><table class="stack"><thead><tr><th>Semana</th><th>Software</th><th>Inglés</th></tr></thead><tbody>${h}</tbody></table></div>`; };
-  return `<section style="margin-top:28px"><div class="vhead" style="margin-bottom:6px"><div><h2>Tu ruta de ${NW} semanas</h2><p class="meta">Los temas se marcan solos al sacar 80% o más en los ejercicios; también puedes marcarlos a mano.</p></div>
+  const u = curUnit(), cp = phaseOf(u), L = D.main.les;
+  const pct = p => { let n = 0; for (let k = p.first; k <= p.last; k++) { if (L[k + 'en']) n++; if (L[k + 'sw']) n++; } return Math.round(n / (p.w * 2) * 100); };
+  const cell = (k, x, lab) => { const s = L[k]; return `<a class="ul${s ? ' done' : ''}" href="#aprender-${k}">${s ? '✓ ' : ''}${esc(x)}<small>${s ? 'Hecha el ' + fmt(s) : lab}</small></a>`; };
+  const cl = curLesson();
+  const table = p => { let h = ''; for (let k = p.first; k <= p.last; k++) { const Wd = wk(k); h += `<tr class="${k === u ? 'cur' : ''}"><td data-l="Unidad"><b>${k}</b></td><td data-l="Inglés">${cell(k + 'en', Wd.en, cl && cl.k === k + 'en' ? 'Lección actual' : 'Pendiente')}</td><td data-l="Software">${cell(k + 'sw', Wd.sw, cl && cl.k === k + 'sw' ? 'Lección actual' : 'Pendiente')}</td></tr>`; }
+    return `<div class="scroll"><table class="stack"><thead><tr><th>Unidad</th><th>Inglés</th><th>Software</th></tr></thead><tbody>${h}</tbody></table></div>`; };
+  return `<section style="margin-top:28px"><div class="vhead" style="margin-bottom:6px"><div><h2>Tu ruta: ${NW} unidades, ${NL} lecciones</h2><p class="meta">Avanzas lección por lección, en orden. Toca cualquier lección para repasarla.</p></div>
   <p class="legend"><span><i style="background:var(--en)"></i>Inglés</span><span><i style="background:var(--sw)"></i>Software</span></p></div>
-  <ol class="map">${PH.map(p => { const c = p.i < cp.i ? 'done' : p.i === cp.i ? 'now' : 'next'; return `<li class="st ${c}"><div class="rail" aria-hidden="true"><span class="ln en"></span><span class="ln sw"></span><span class="cap"></span></div><div class="lbl"><span class="ph">Fase ${p.i} · ${pct(p)}%</span><strong>${esc(p.name)}</strong><small>${range(p)}</small><p class="g en">${esc(p.en)}</p><p class="g sw">${esc(p.sw)}</p>${c === 'now' ? `<span class="here">Estás aquí · semana ${wc}</span>` : ''}</div></li>`; }).join('')}</ol>
-  ${PH.map(p => `<details class="panel"${p.i === cp.i ? ' open' : ''}><summary>Fase ${p.i}: ${esc(p.name)} · semanas ${p.first} a ${p.last}</summary>${table(p)}</details>`).join('')}</section>`;
+  <ol class="map">${PH.map(p => { const c = p.i < cp.i ? 'done' : p.i === cp.i ? 'now' : 'next'; return `<li class="st ${c}"><div class="rail" aria-hidden="true"><span class="ln en"></span><span class="ln sw"></span><span class="cap"></span></div><div class="lbl"><span class="ph">Fase ${p.i} · ${pct(p)}%</span><strong>${esc(p.name)}</strong><small>Unidades ${p.first} a ${p.last}</small><p class="g en">${esc(p.en)}</p><p class="g sw">${esc(p.sw)}</p>${c === 'now' ? `<span class="here">Estás aquí · unidad ${u}</span>` : ''}</div></li>`; }).join('')}</ol>
+  ${PH.map(p => `<details class="panel"${p.i === cp.i ? ' open' : ''}><summary>Fase ${p.i}: ${esc(p.name)} · unidades ${p.first} a ${p.last} · ${pct(p)}%</summary>${table(p)}</details>`).join('')}</section>`;
 }
 function vProgreso() {
-  const s = stats(), t = today(), c = Object.values(D.srs.c), learned = c.filter(x => x.i >= 7).length;
+  const s = stats(), t = today(), c = Object.values(D.srs.c), learned = c.filter(x => x.i >= 7).length, e = eta(), n = nLes();
   const sd = dn(start()), td = dn(t), last = mon(t); let first = mon(start());
-  let cols = Math.floor((last - first) / 7) + 1; if (cols > 26) { first = last - 25 * 7; cols = 26; } const n = Math.max(cols, 12);
+  let cols = Math.floor((last - first) / 7) + 1; if (cols > 26) { first = last - 25 * 7; cols = 26; } const nc = Math.max(cols, 12);
   let heat = '';
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < nc; i++) {
     const d0 = first + i * 7, ds = fromDn(d0), prev = i ? fromDn(d0 - 7) : '';
     heat += `<span class="mo" style="grid-row:1">${!i || ds.slice(5, 7) !== prev.slice(5, 7) ? MES[+ds.slice(5, 7) - 1] : ''}</span>`;
-    for (let j = 0; j < 7; j++) { const di = d0 + j, k = fromDn(di), r = D.main.days[k]; const cl = di < sd ? 'pre' : di > td ? 'fut' : r && r.a && r.b ? 'l2' : ok(r) ? 'l1' : ''; heat += `<i class="${cl}${di === td ? ' t' : ''}" title="${fmt(k)}${r && ok(r) ? ' · ' + Math.round(split(r).en + split(r).sw) + ' min' : ''}"></i>`; }
+    for (let j = 0; j < 7; j++) { const di = d0 + j, k = fromDn(di), r = D.main.days[k]; const cl = di < sd ? 'pre' : di > td ? 'fut' : r && r.a && (r.ln || r.b) ? 'l2' : ok(r) ? 'l1' : ''; heat += `<i class="${cl}${di === td ? ' t' : ''}" title="${fmt(k)}${r && ok(r) ? ' · ' + Math.round(split(r).en + split(r).sw) + ' min' : ''}"></i>`; }
   }
   const ef = D.main.efset.slice().sort((a, b) => a.d < b.d ? -1 : 1), lr = D.main.reviews.slice().reverse(), sun = dow(t) === 0;
-  const exDone = Object.keys(D.main.ex).length, tasksDone = Object.keys(D.main.task).length, totalTasks = Object.values(RUTA.W).filter(L => L.sw && L.sw.task).length;
-  const lb = D.main.lastBackup, lbDays = lb ? dn(t) - dn(lb) : null;
-  const v = pickVoice();
+  const tasksDone = Object.keys(D.main.task).length, totalTasks = Object.values(RUTA.W).filter(L => L.sw && L.sw.task).length;
+  const lb = D.main.lastBackup, lbDays = lb ? dn(t) - dn(lb) : null, v = pickVoice(), lv = level(D.main.xp), nb = Object.keys(D.main.badges).length;
   return `<div class="vhead"><div><h1>Tu progreso</h1><p class="meta">Desde el ${fmt(start())} de ${start().slice(0, 4)}</p></div></div>
-  <div class="kpis"><div class="kpi"><b>${s.cons}%</b><span>Consistencia</span><small>${s.hit} de ${s.tot} días (últimos 30)</small></div>
-  <div class="kpi"><b>${s.streak}</b><span>Racha</span><small>${s.streak === 1 ? 'día seguido' : 'días seguidos'}</small></div>
+  <div class="kpis"><div class="kpi"><b>${n}</b><span>Lecciones</span><small>de ${NL} · ${e && e.date ? 'a tu ritmo terminas en ' + fmtY(e.date) : e ? 'termina lecciones para calcular tu ritmo' : '¡ruta completa!'}</small></div>
+  <div class="kpi"><b>Nivel ${lv}</b><span>${D.main.xp || 0} XP</span><small>${nb} de ${BADGES.length} logros</small></div>
+  <div class="kpi"><b>${s.streak}</b><span>Racha</span><small>consistencia ${s.cons}% (30 días)</small></div>
   <div class="kpi"><b>${s.wen + s.wsw} min</b><span>Esta semana</span><small>${s.wen} inglés · ${s.wsw} software</small></div>
-  <div class="kpi"><b>${(s.all / 60).toFixed(1)} h</b><span>Tiempo total</span><small>Sin contar inmersión pasiva</small></div>
   <div class="kpi"><b>${learned}</b><span>Tarjetas aprendidas</span><small>${c.length} vistas · repaso a 7+ días</small></div>
-  <div class="kpi"><b>${exDone}</b><span>Ejercicios hechos</span><small>de ${NW * 2} lecciones · retos ${tasksDone} de ${totalTasks}</small></div></div>
-  <section><h2>Días cumplidos</h2><div class="heatwrap" style="margin-top:12px"><div class="days"><span></span>${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map(d => `<span>${d}</span>`).join('')}</div><div class="heat">${heat}</div></div>
-  <p class="hl"><span><i style="background:var(--soft);border:1px solid var(--rule)"></i>Sin registro</span><span><i style="background:color-mix(in srgb,var(--ink) 35%,var(--bg))"></i>Un bloque</span><span><i style="background:var(--ink)"></i>Día completo</span></p></section>
+  <div class="kpi"><b>${totalActs()}</b><span>Actividades</span><small>retos de código: ${tasksDone} de ${totalTasks}</small></div></div>
+  <section><h2>Días de estudio</h2><div class="heatwrap" style="margin-top:12px"><div class="days"><span></span>${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map(d => `<span>${d}</span>`).join('')}</div><div class="heat">${heat}</div></div>
+  <p class="hl"><span><i style="background:var(--soft);border:1px solid var(--rule)"></i>Sin registro</span><span><i style="background:color-mix(in srgb,var(--ink) 35%,var(--bg))"></i>Algo de estudio</span><span><i style="background:var(--ink)"></i>Bloque A y lección</span></p></section>
+  <section style="margin-top:28px"><h2>Logros</h2><div class="badges">${BADGES.map(([id, name, desc]) => `<div class="bdg${D.main.badges[id] ? ' got' : ''}"><b>${esc(name)}</b><small>${esc(desc)}${D.main.badges[id] ? ' · ' + fmt(D.main.badges[id]) : ''}</small></div>`).join('')}</div></section>
   ${mapHtml()}
   <div class="grid2">
-  <form id="ef" class="panel"><h2>Prueba EF SET</h2><p class="meta">Cada 3 meses. Resultado de 0 a 100.</p>
-   ${ef.length ? ef.map(e => `<div class="efrow"><span>${fmt(e.d)} ${e.d.slice(0, 4)}</span><span class="bar"><i style="width:${Math.min(100, Math.max(0, +e.s))}%"></i></span><b>${+e.s} · ${band(+e.s)}</b><button type="button" class="lnk" data-act="efdel" data-d="${esc(e.d)}" data-s="${+e.s}">Borrar</button></div>`).join('') : '<p class="meta">Aún sin resultados. Haz tu primera prueba en <a href="https://www.efset.org" target="_blank" rel="noopener">efset.org</a>.</p>'}
+  <form id="ef" class="panel"><h2>Prueba EF SET</h2><p class="meta">Cada 3 meses, o al llegar a las unidades 16, 33 y 54. Resultado de 0 a 100.</p>
+   ${ef.length ? ef.map(x => `<div class="efrow"><span>${fmt(x.d)} ${x.d.slice(0, 4)}</span><span class="bar"><i style="width:${Math.min(100, Math.max(0, +x.s))}%"></i></span><b>${+x.s} · ${band(+x.s)}</b><button type="button" class="lnk" data-act="efdel" data-d="${esc(x.d)}" data-s="${+x.s}">Borrar</button></div>`).join('') : '<p class="meta">Aún sin resultados. Haz tu primera prueba en <a href="https://www.efset.org" target="_blank" rel="noopener">efset.org</a>.</p>'}
    <div class="grid2" style="margin-top:8px;gap:10px"><div><label for="efd">Fecha</label><input type="date" id="efd" value="${t}" max="${t}"></div><div><label for="efs">Puntaje</label><input type="number" id="efs" min="1" max="100" required inputmode="numeric"></div></div>
    <div class="row"><button class="btn" type="submit">Guardar resultado</button></div></form>
   <form id="rv" class="panel"><h2>Revisión semanal</h2><p class="meta">${sun ? 'Hoy es domingo: toca revisión.' : 'Se hace el domingo.'}${lr[0] ? ' Última: ' + fmt(lr[0].d) + '.' : ''}</p>
@@ -594,7 +608,7 @@ function vProgreso() {
    <div class="row"><button class="btn" type="submit">Guardar revisión</button></div>
    ${lr.length ? `<details><summary>Revisiones anteriores (${lr.length})</summary>${lr.map(x => `<div class="entry"><p class="lab">${fmt(x.d)}</p><p><b>Bien:</b> ${esc(x.good)}</p><p><b>Costó:</b> ${esc(x.hard)}</p><p><b>Ajuste:</b> ${esc(x.adj)}</p></div>`).join('')}</details>` : ''}</form></div>
   <details class="panel" id="ajustes"${pendingRestore || openSettings ? ' open' : ''}><summary>Ajustes, voz y respaldo</summary>
-   <div class="grid2" style="margin-top:4px;gap:12px"><div><label for="cfgStart">Fecha de inicio del plan</label><input type="date" id="cfgStart" data-act="cfgstart" value="${start()}"></div>
+   <div class="grid2" style="margin-top:4px;gap:12px"><div><label for="cfgStart">Fecha de inicio (para las estadísticas)</label><input type="date" id="cfgStart" data-act="cfgstart" value="${start()}"></div>
    <div><label for="cfgNew">Tarjetas nuevas por día</label><input type="number" id="cfgNew" data-act="cfgnew" min="0" max="30" value="${+D.main.newPerDay}" inputmode="numeric"></div></div>
    <h3 style="margin:18px 0 4px" id="voz">Voz en inglés</h3>
    <p class="meta">${!hasTTS ? 'Este navegador no puede leer en voz alta. Usa Chrome, Edge o Safari.' : v ? 'Voz en uso: <b>' + esc(v.name) + '</b> (' + esc(v.lang) + '). Si una palabra suena rara, prueba otra voz de la lista.' : !voicesSettled ? 'Cargando las voces del dispositivo…' : allVoices.length ? '<b>Este dispositivo no tiene ninguna voz en inglés instalada.</b> Por eso el inglés se lee con la voz en español y la pronunciación sale mal.' : 'No se pudo leer la lista de voces de este dispositivo.'}</p>
@@ -609,21 +623,30 @@ function vProgreso() {
    ${pendingRestore ? `<p class="banner" style="margin-top:12px">¿Reemplazar todos tus datos actuales con el respaldo${pendingRestore.date ? ' del ' + esc(pendingRestore.date) : ''}? Esto no se puede deshacer.</p><div class="row"><button class="btn" data-act="restoreok">Sí, reemplazar</button><button class="btn ghost" data-act="restorecancel">Cancelar</button></div>` : ''}</details>`;
 }
 
+/* ---------- navegación ---------- */
+const busyView = () => { const a = document.activeElement; return !!(a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.closest('#view')); };
 function render() {
   document.querySelectorAll('.tabs a').forEach(a => a.dataset.v === view ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   $('#view').innerHTML = ({ hoy: vHoy, aprender: vAprender, tarjetas: vTarjetas, practicar: vPracticar, progreso: vProgreso })[view]();
   if (scrollTarget) { const el = document.getElementById(scrollTarget); scrollTarget = ''; if (el) setTimeout(() => el.scrollIntoView({ block: 'start' }), 30); }
+  if (view === 'practicar' && typeof afterGameRender === 'function') afterGameRender();
 }
 const VIEWS = ['hoy', 'aprender', 'tarjetas', 'practicar', 'progreso'];
 function route() {
-  const [v, sub] = location.hash.slice(1).split('-');
+  const h = location.hash.slice(1), dash = h.indexOf('-'), v = dash < 0 ? h : h.slice(0, dash), sub = dash < 0 ? '' : h.slice(dash + 1);
   const nv = VIEWS.includes(v) ? v : 'hoy';
-  if (nv === 'aprender' && sub) { aw = null; if (sub === 'en' || sub === 'sw') atr = sub; if (sub === 'reto' || sub === 'editor') { atr = 'sw'; scrollTarget = 'reto'; } }
-  if (nv === 'practicar' && PMODES.includes(sub)) pmode = sub;
-  openSettings = nv === 'progreso' && sub === 'voz'; if (openSettings) scrollTarget = 'voz';
+  if (nv === 'aprender' && sub) {
+    const m = sub.match(/^(\d+)(en|sw|reto)$/);
+    if (m) { aw = Math.min(Math.max(+m[1], 1), NW); atr = m[2] === 'en' ? 'en' : 'sw'; if (m[2] === 'reto') scrollTarget = 'reto'; }
+    else if (sub === 'lec') { const cl = curLesson(); aw = cl ? cl.u : NW; atr = cl ? cl.tr : 'en'; }
+    else if (sub === 'en' || sub === 'sw') { aw = curUnit(); atr = sub; }
+    else if (sub === 'reto' || sub === 'editor') { aw = curUnit(); atr = 'sw'; scrollTarget = 'reto'; }
+  }
+  if (nv === 'practicar') gameRoute(sub);
   if (nv === 'tarjetas') { Q = []; cur = null; }
-  stopListen(); if (MR) MR.stop();
-  if (nv !== view || !scrollTarget) window.scrollTo(0, 0);
+  openSettings = nv === 'progreso' && sub === 'voz'; if (openSettings) scrollTarget = 'voz';
+  stopListen(); if (MR) MR.stop(); if (typeof stopGameTimers === 'function') stopGameTimers();
+  window.scrollTo(0, 0);
   view = nv; render();
 }
 
@@ -631,65 +654,31 @@ function route() {
 const ACT = {
   step: el => { const r = day(today(), 1), k = el.dataset.k; r.s = r.s || {}; if (r.s[k]) delete r.s[k]; else r.s[k] = 1; save('main'); render(); },
   mm: () => { const r = day(today(), 1); r.mm = r.mm ? 0 : 1; save('main'); render(); },
-  timer: el => startTimer(el.dataset.b), done: el => complete(el.dataset.b),
-  tpause: () => pauseTimer(), tfinish: () => complete(T.key), tcancel: () => stopTimer(),
+  timer: el => startTimer(el.dataset.b), doneA: () => completeA(),
+  tpause: () => pauseTimer(), tfinish: () => { if (T.key === 'a') completeA(); else stopTimer(); }, tcancel: () => stopTimer(),
   shadow: () => shadow(), shstop: () => { if (SH) { SH.stop = true; SH = null; } stopSay(); $('#sheet').hidden = true; },
   reveal: () => { shown = true; renderStage(); }, grade: el => grade(+el.dataset.g),
   more: () => { const r = day(today(), 1); r.x = (r.x || 0) + 5; save('main'); buildQ(); renderStage(); },
   filt: el => { filt = el.dataset.f; buildQ(); render(); },
   say: el => { say(el.dataset.say); },
-  /* aprender */
-  wk: el => { const d = +el.dataset.d; aw = d === 0 ? clampW(weekOf(today())) : clampW(aw + d); render(); window.scrollTo(0, 0); },
+  wk: el => { aw = Math.min(Math.max(aw + (+el.dataset.d), 1), NW); render(); window.scrollTo(0, 0); },
   atr: el => { atr = el.dataset.t; render(); },
-  opt: el => { const k = el.dataset.k, i = +el.dataset.i, o = +el.dataset.o, w = parseInt(k, 10), q = RUTA.W[w][k.replace(/^\d+/, '')].q[i]; answer(k, i, o, o === q[3]); },
-  gap: el => { const k = el.dataset.k, i = +el.dataset.i, inp = document.getElementById('g-' + k + '-' + i), val = inp ? inp.value : ''; if (!val.trim()) { toast('Escribe tu respuesta'); return; } const w = parseInt(k, 10), q = RUTA.W[w][k.replace(/^\d+/, '')].q[i]; answer(k, i, val, q[2].some(a => normGap(a) === normGap(val))); },
+  opt: el => { const k = el.dataset.k, i = +el.dataset.i, o = +el.dataset.o, { u, tr } = parseKey(k), q = RUTA.W[u][tr].q[i]; answer(k, i, o, o === q[3]); },
+  gap: el => { const k = el.dataset.k, i = +el.dataset.i, inp = document.getElementById('g-' + k + '-' + i), val = inp ? inp.value : ''; if (!val.trim()) { toast('Escribe tu respuesta'); return; } const { u, tr } = parseKey(k), q = RUTA.W[u][tr].q[i]; answer(k, i, val, q[2].some(a => normGap(a) === normGap(val))); },
   qreset: el => { delete QZ[el.dataset.k]; refreshQuiz(el.dataset.k); },
+  skiptask: () => { D.main.skipT[aw] = 1; save('main'); tryComplete(aw, 'sw'); scrollTarget = 'donebox'; render(); },
   excard: el => { const x = RUTA.W[aw].en.ex[+el.dataset.i]; toast(addCard('en', x[0], x[1], '') ? 'Tarjeta agregada' : 'Esa tarjeta ya existe'); },
   run: () => runEditor(), check: () => checkTask(), runex: () => runExample(),
   edreset: el => { const L = RUTA.W[aw].sw; if (el.dataset.sure !== '1') { el.dataset.sure = '1'; el.textContent = '¿Seguro? Toca otra vez'; setTimeout(() => { if (el.isConnected) { el.dataset.sure = ''; el.textContent = 'Volver al código inicial'; } }, 4000); return; } delete D.code['w' + aw]; save('code'); $('#ed').value = L.task ? L.task.s : (L.c && !L.cl ? L.c : ''); el.dataset.sure = ''; el.textContent = 'Volver al código inicial'; },
-  /* tarjetas */
-  weekcards: () => { const L = RUTA.W[clampW(weekOf(today()))]; let n = 0; (L.en.ex || []).forEach(x => { if (addCard('en', x[0], x[1], '')) n++; }); toast(n ? n + ' tarjetas agregadas' : 'Ya tenías esas frases'); Q = []; cur = null; render(); },
+  weekcards: () => { const L = RUTA.W[curUnit()]; let n = 0; (L.en.ex || []).forEach(x => { if (addCard('en', x[0], x[1], '')) n++; }); toast(n ? n + ' tarjetas agregadas' : 'Ya tenías esas frases'); Q = []; cur = null; render(); },
   delcard: el => { const id = el.dataset.id; D.custom.cards = D.custom.cards.filter(k => k.id !== id); if (D.srs.c[id]) { delete D.srs.c[id]; save('srs'); } save('custom'); Q = []; cur = null; render(); },
-  /* practicar */
-  mode: el => { pmode = el.dataset.m; stopListen(); location.hash = 'practicar-' + pmode; },
-  dplay: () => { const S = PR.dic; say(S.list[S.i % S.list.length].en); }, dslow: () => { const S = PR.dic; say(S.list[S.i % S.list.length].en, 0.65); },
-  dcheck: () => { const S = PR.dic, it = S.list[S.i % S.list.length], v = $('#dtext').value; if (!v.trim()) { toast('Escribe lo que escuchaste'); return; } const r = diffTyped(it.en, v); S.res = { ...r, typed: v }; S.n++; S.sum += r.score; const d = day(today(), 1); d.dic = (d.dic || 0) + 1; save('main'); if (d.dic >= 5) autoStep('#practicar-dictado'); render(); },
-  dshow: () => { const S = PR.dic, it = S.list[S.i % S.list.length]; S.res = { ...diffTyped(it.en, ''), typed: '' }; S.n++; render(); },
-  dnext: () => { const S = PR.dic; S.i++; S.res = null; render(); setTimeout(() => { const i = $('#dtext'); if (i) i.focus(); ACT.dplay(); }, 50); },
-  pplay: () => { const S = PR.pro; say(S.list[S.i % S.list.length].en); }, pslow: () => { const S = PR.pro; say(S.list[S.i % S.list.length].en, 0.65); },
-  pspeak: () => { if (REC) { stopListen(); return; } const S = PR.pro, it = S.list[S.i % S.list.length]; stopSay(); S.heard = ''; S.res = null;
-    const okStart = listen({ onText: txt => { S.heard = txt; const h = $('.heard'); if (h) h.textContent = 'Escuché: “' + txt + '”'; }, onEnd: (txt, err) => { if (err && err !== 'aborted' && !txt) toast(micErr(err)); S.heard = txt; S.res = txt ? diffSpoken(it.en, txt) : null; if (txt) { S.n++; const d = day(today(), 1); d.pro = (d.pro || 0) + 1; save('main'); if (d.pro >= 5) autoStep('#practicar-pronunciar'); } if (view === 'practicar') render(); } });
-    if (okStart) render(); },
-  precord: () => { const S = PR.pro; recToggle(url => { S.audio = url; render(); }); if (MR) render(); },
-  pnext: () => { const S = PR.pro; S.i++; S.heard = ''; S.res = null; S.audio = null; render(); },
-  hplay: () => { const S = PR.hab; say(S.list[S.i % S.list.length][0]); },
-  hspeak: () => { if (REC) { stopListen(); return; } const S = PR.hab; stopSay(); S.heard = '';
-    const okStart = listen({ continuous: true, onText: txt => { S.heard = txt; const h = $('.heard'); if (h) h.textContent = 'Tu respuesta: “' + txt + '”'; }, onEnd: (txt, err) => { if (err && err !== 'aborted' && !txt) toast(micErr(err)); S.heard = txt; if (txt) { S.model = true; const d = day(today(), 1); d.hab = (d.hab || 0) + 1; save('main'); if (d.hab >= Math.min(3, S.list.length)) autoStep('#practicar-hablar'); } if (view === 'practicar') render(); } });
-    if (okStart) render(); },
-  hrecord: () => { const S = PR.hab; recToggle(url => { S.audio = url; S.model = true; const d = day(today(), 1); d.hab = (d.hab || 0) + 1; save('main'); if (d.hab >= Math.min(3, S.list.length)) autoStep('#practicar-hablar'); render(); }); },
-  hmodel: () => { PR.hab.model = true; render(); },
-  hnext: () => { const S = PR.hab; S.i++; S.heard = ''; S.model = false; S.audio = null; render(); setTimeout(() => ACT.hplay(), 50); },
-  hreview: () => { const S = PR.hab, w = clampW(weekOf(today())); S.review = !S.review; S.i = 0; S.heard = ''; S.model = false; S.audio = null;
-    if (S.review) { const all = []; for (let k = 1; k < w; k++) { const L = RUTA.W[k]; if (L && L.en.talk) all.push(...L.en.talk); } S.list = all.length ? shuffle(all) : (RUTA.W[w].en.talk || []).slice(); if (!all.length) toast('Aún no hay semanas anteriores'); } else S.list = (RUTA.W[w].en.talk || []).slice(); render(); },
-  talkcard: () => { const S = PR.hab, it = S.list[S.i % S.list.length]; toast(addCard('en', it[0], it[1], '') ? 'Tarjeta agregada' : 'Esa tarjeta ya existe'); },
-  jmic: () => { if (REC) { stopListen(); return; } const ta = $('#jtext'); const base = ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value;
-    const okStart = listen({ continuous: true, onText: txt => { const t = $('#jtext'); if (t) { t.value = base + txt; try { localStorage.setItem('ruta-draft', t.value); } catch (e) {} } }, onEnd: (txt, err) => { if (err && err !== 'aborted' && !txt) toast(micErr(err)); if (view === 'practicar') render(); } });
-    if (okStart) render(); },
-  jsave: () => { const ta = $('#jtext'), text = ta.value.trim(); if (text.length < 3) { toast('Escribe algo primero'); return; }
-    const t = today(), k = 'j' + t.slice(0, 7); D[k] = D[k] && Array.isArray(D[k].e) ? D[k] : { e: [] };
-    D[k].e.push({ d: t, p: PROMPTS[dn(t) % PROMPTS.length], t: text.slice(0, 4000) }); save(k); try { localStorage.removeItem('ruta-draft'); } catch (e) {}
-    autoStep('#practicar-diario'); toast('Entrada guardada'); render(); },
-  jcopy: () => { const text = $('#jtext').value.trim(); if (!text) { toast('Escribe algo primero'); return; } const P = PROMPTS[dn(today()) % PROMPTS.length];
-    const msg = 'Corrige mi texto en inglés. Mi nivel es A2. Muéstrame la versión corregida y explica en español cada error importante (máximo 4 puntos). Termina con un consejo corto.\n\nPregunta: ' + P + '\nMi texto: ' + text;
-    copyText(msg, 'Copiado: pégalo en tu asistente de IA'); },
-  /* progreso */
-  efdel: el => { const i = D.main.efset.findIndex(e => e.d === el.dataset.d && +e.s === +el.dataset.s); if (i >= 0) { D.main.efset.splice(i, 1); save('main'); render(); } },
+  efdel: el => { const i = D.main.efset.findIndex(x => x.d === el.dataset.d && +x.s === +el.dataset.s); if (i >= 0) { D.main.efset.splice(i, 1); save('main'); render(); } },
   install: () => { if (!deferredInstall) return; deferredInstall.prompt(); deferredInstall.userChoice.finally(() => { deferredInstall = null; render(); }); },
   backup: () => { const data = {}; Object.keys(D).forEach(k => { data[k] = D[k]; }); D.main.lastBackup = today(); save('main');
-    const blob = new Blob([JSON.stringify({ app: 'ruta', v: 2, date: today(), data }, null, 1)], { type: 'application/json' }), a = document.createElement('a');
+    const blob = new Blob([JSON.stringify({ app: 'ruta', v: 3, date: today(), data }, null, 1)], { type: 'application/json' }), a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = 'ruta-respaldo-' + today() + '.json'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500); toast('Respaldo descargado'); render(); },
   restoreok: () => { const o = pendingRestore; if (!o) return; Object.keys(D).forEach(k => { if (!(k in o.data)) { delete D[k]; try { localStorage.removeItem('ruta:' + k); } catch (e) {} } });
-    Object.keys(o.data).forEach(k => { if (/^(main|srs|custom|code|j\d{4}-\d{2})$/.test(k) && o.data[k] && typeof o.data[k] === 'object') { D[k] = o.data[k]; } }); norm(); Object.keys(D).forEach(save); pendingRestore = null; Q = []; cur = null; toast('Datos restaurados'); render(); },
+    Object.keys(o.data).forEach(k => { if (/^(main|srs|custom|code|j\d{4}-\d{2})$/.test(k) && o.data[k] && typeof o.data[k] === 'object') D[k] = o.data[k]; }); norm(); Object.keys(D).forEach(save); pendingRestore = null; Q = []; cur = null; toast('Datos restaurados'); render(); },
   restorecancel: () => { pendingRestore = null; render(); },
   reload: () => location.reload()
 };
@@ -698,7 +687,7 @@ function copyText(text, okMsg) {
   try { navigator.clipboard.writeText(text).then(() => toast(okMsg), fb); } catch (e) { fb(); }
 }
 const CHG = {
-  topic: el => { const k = el.dataset.k; if (el.checked) D.main.topics[k] = 1; else delete D.main.topics[k]; save('main'); },
+  topic: el => { const k = el.dataset.k; if (el.checked) D.main.topics[k] = 1; else delete D.main.topics[k]; save('main'); if (k[0] === 'x' && view === 'hoy') setTimeout(render, 400); },
   cfgstart: el => { if (/^\d{4}-\d{2}-\d{2}$/.test(el.value)) { D.main.start = el.value; save('main'); toast('Fecha de inicio actualizada'); } },
   cfgnew: el => { const n = Math.round(+el.value); if (n >= 0 && n <= 30) { D.main.newPerDay = n; save('main'); Q = []; cur = null; } },
   cfgvoice: el => { D.main.voice = el.value; save('main'); say('Hello! This is my voice.'); },
@@ -711,16 +700,16 @@ const CHG = {
 const SUB = {
   addcard: () => { const v = id => $('#' + id).value.trim(); if (!v('cf') || !v('cb')) return; toast(addCard($('#cdeck').value, v('cf'), v('cb'), v('cx')) ? 'Tarjeta agregada' : 'Esa tarjeta ya existe'); ['cf', 'cb', 'cx'].forEach(id => { $('#' + id).value = ''; }); $('#cf').focus(); },
   ef: () => { const d = $('#efd').value, s = Math.round(+$('#efs').value); if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !(s >= 1 && s <= 100)) { toast('Revisa la fecha y el puntaje (1 a 100)'); return; }
-    D.main.efset.push({ d, s }); const pend = extrasDue(weekOf(today())).find(k => /EF SET/.test(WK[k - 1].x) && !D.main.topics['x' + k]); if (pend) D.main.topics['x' + pend] = 1; save('main'); toast('Resultado guardado: ' + band(s)); render(); },
-  rv: () => { const g = id => $('#' + id).value.trim().slice(0, 1000); if (!g('rv1') && !g('rv2') && !g('rv3')) { toast('Escribe al menos una respuesta'); return; } D.main.reviews.push({ d: today(), w: weekOf(today()), good: g('rv1'), hard: g('rv2'), adj: g('rv3') }); save('main'); toast('Revisión guardada'); render(); }
+    D.main.efset.push({ d, s }); const pend = extrasDue(curUnit()).find(k => /EF SET/.test(WK[k - 1].x)); if (pend) D.main.topics['x' + pend] = 1; save('main'); checkBadges(); toast('Resultado guardado: ' + band(s)); render(); },
+  rv: () => { const g = id => $('#' + id).value.trim().slice(0, 1000); if (!g('rv1') && !g('rv2') && !g('rv3')) { toast('Escribe al menos una respuesta'); return; } D.main.reviews.push({ d: today(), good: g('rv1'), hard: g('rv2'), adj: g('rv3') }); addXP(10); save('main'); toast('Revisión guardada · +10 XP'); render(); }
 };
-document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return; const fn = ACT[el.dataset.act]; if (fn) { e.preventDefault(); fn(el); } });
+document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return; const fn = ACT[el.dataset.act] || (typeof GACT !== 'undefined' && GACT[el.dataset.act]); if (fn) { e.preventDefault(); fn(el); } });
 document.addEventListener('change', e => { const el = e.target, fn = el.dataset && CHG[el.dataset.act]; if (fn) fn(el); });
-document.addEventListener('submit', e => { e.preventDefault(); const fn = SUB[e.target.id]; if (fn) fn(e.target); });
+document.addEventListener('submit', e => { e.preventDefault(); const fn = SUB[e.target.id] || (typeof GSUB !== 'undefined' && GSUB[e.target.id]); if (fn) fn(e.target); });
 document.addEventListener('input', e => {
   const el = e.target;
-  if (el.id === 'jtext') { try { localStorage.setItem('ruta-draft', el.value); } catch (er) {} const c = $('#jcount'); if (c) { const n = el.value.trim() ? el.value.trim().split(/\s+/).length : 0; c.textContent = n + (n === 1 ? ' palabra' : ' palabras'); } }
   if (el.id === 'ed') { D.code['w' + aw] = el.value; saveSoon('code'); }
+  if (typeof gameInput === 'function') gameInput(e);
 });
 let edEsc = false;
 function insertText(ta, text) { ta.focus(); let done = false; try { done = document.execCommand('insertText', false, text); } catch (e) {} if (!done) { ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input', { bubbles: true })); } }
@@ -729,22 +718,19 @@ document.addEventListener('keydown', e => {
   if (el.id === 'ed') {
     if (e.key === 'Escape') { edEsc = true; return; }
     if (e.key === 'Tab' && !edEsc && !e.shiftKey) { e.preventDefault(); insertText(el, '    '); return; }
-    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-      const before = el.value.slice(0, el.selectionStart), line = before.slice(before.lastIndexOf('\n') + 1), ind = (line.match(/^ */) || [''])[0];
-      e.preventDefault(); insertText(el, '\n' + ind + (/:\s*$/.test(line) ? '    ' : '')); return;
-    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) { const before = el.value.slice(0, el.selectionStart), line = before.slice(before.lastIndexOf('\n') + 1), ind = (line.match(/^ */) || [''])[0]; e.preventDefault(); insertText(el, '\n' + ind + (/:\s*$/.test(line) ? '    ' : '')); return; }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runEditor(); return; }
     edEsc = false; return;
   }
   if (el.dataset && el.dataset.gap && e.key === 'Enter') { e.preventDefault(); const [k, i] = el.dataset.gap.split('|'); const b = document.querySelector(`[data-act=gap][data-k="${k}"][data-i="${i}"]`); if (b) ACT.gap(b); return; }
-  if (el.id === 'dtext' && e.key === 'Enter') { e.preventDefault(); ACT.dcheck(); return; }
+  if (typeof gameKey === 'function' && gameKey(e)) return;
   if (view !== 'tarjetas' || !cur || /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test((document.activeElement || {}).tagName || '')) return;
   if (!shown && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); shown = true; renderStage(); }
   else if (shown && /^[1-4]$/.test(e.key)) grade(+e.key - 1);
 });
 window.addEventListener('hashchange', route);
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; if (view === 'progreso') render(); });
-let lastDay = today(); setInterval(() => { if (today() !== lastDay) { lastDay = today(); Q = []; cur = null; PR.dic = PR.pro = PR.hab = null; if (!T.on) render(); } }, 60000);
+let lastDay = today(); setInterval(() => { if (today() !== lastDay) { lastDay = today(); Q = []; cur = null; if (typeof resetGames === 'function') resetGames(); if (!T.on && !busyView()) render(); } }, 60000);
 
 /* ---------- instalación y uso sin conexión ---------- */
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
@@ -755,6 +741,6 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
 
 /* ---------- arranque ---------- */
 loadLocal(); norm();
-if (!D.main.start) { D.main.start = START_DEFAULT; save('main'); }
+if (!D.main.start) { D.main.start = START_DEFAULT; }
+save('main'); checkBadges();
 route();
-}

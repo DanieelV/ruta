@@ -75,15 +75,63 @@ Preparar respuestas técnicas y postular|Preguntas para el entrevistador|junior 
 Cierre del plan y siguiente paso|Prueba final y grabación de cierre|backend developer roadmap|Cuarta prueba EF SET y grabación final de 1 minuto.
 `.trim().split('\n').map(l=>{const p=l.split('|');return {sw:p[0],en:p[1],q:p[2],x:(p[3]||'').trim()}});
 const TRACK={'sw-learn':'sw','en-input':'en','sw-practice':'sw','en-output':'en','sw-build':'sw','bridge':'mix','review':'mix'};
-/* Rutina semanal: qué toca en el bloque B según el día (0 = domingo) */
-const DAYS={
- 1:{k:'sw-learn',t:'Software: aprender',m:25,s:[['Lee la lección de software y ejecuta el ejemplo.','#aprender-sw','Abrir lección'],['Escribe 3 ideas clave con tus palabras.'],['Crea 2 tarjetas de Python con lo que aprendiste.','#tarjetas','Crear tarjetas']]},
- 2:{k:'en-input',t:'Inglés: escuchar y leer',m:25,s:[['Lee la lección de inglés y escucha los ejemplos.','#aprender-en','Abrir lección'],['Escucha un episodio de 6 Minute English o un audio corto de tu nivel.'],['Haz 5 frases de dictado.','#practicar-dictado','Abrir dictado']]},
- 3:{k:'sw-practice',t:'Software: practicar',m:25,s:[['Resuelve los ejercicios de software de la semana.','#aprender-sw','Abrir ejercicios'],['Resuelve el reto de código en el editor.','#aprender-reto','Abrir reto'],['Anota tu mayor duda para resolverla el viernes.']]},
- 4:{k:'en-output',t:'Inglés: hablar y escribir',m:25,s:[['Haz los ejercicios de inglés de la semana.','#aprender-en','Abrir ejercicios'],['Responde en voz alta las preguntas de la semana.','#practicar-hablar','Abrir Hablar'],['Escribe 3 a 5 oraciones en el diario.','#practicar-diario','Abrir diario']]},
- 5:{k:'sw-build',t:'Software: construir',m:25,s:[['Usa el tema en un mini programa tuyo, en el editor de la app o en VS Code.','#aprender-editor','Abrir editor'],['Guarda tu código en tu carpeta de proyectos (desde la Fase 2: commit en GitHub).'],['Escribe en una línea qué funcionó y qué no.']]},
- 6:{k:'bridge',t:'Puente: inglés técnico',m:25,s:[['Busca un video corto en inglés sobre el tema de software de la semana.'],['Míralo con subtítulos en inglés, no en español.'],['Agrega 3 palabras técnicas nuevas a tus tarjetas.','#tarjetas','Agregar tarjetas']]},
- 0:{k:'review',t:'Repaso semanal',m:20,s:[['Repasa todas tus tarjetas pendientes.','#tarjetas','Ir a tarjetas'],['Practica la pronunciación con frases de la semana.','#practicar-pronunciar','Pronunciar'],['Responde la revisión semanal.','#progreso','Ir a la revisión']]}};
+/* Búsqueda de videos en inglés para cada unidad (actividad Video en inglés) */
+const EQ=String.raw`
+introduce yourself in English for beginners
+English numbers and alphabet spelling for beginners
+daily routine present simple English lesson
+present simple negatives and questions do does
+present continuous English lesson for beginners
+computer and office vocabulary in English
+past simple regular verbs ed pronunciation
+past simple irregular verbs English lesson
+past simple questions with did English lesson
+English pronunciation th sound v and b ship sheep
+can and could English grammar lesson
+describing people and places adjectives English
+going to vs will English grammar
+IT vocabulary in English bug debug deploy
+talking about your weekend in English past simple
+A2 English grammar review
+comparative and superlative adjectives English
+present perfect for beginners English lesson
+common programming error messages explained
+how to write a good README file
+phrasal verbs for technology in English
+BBC 6 minute English technology
+should have to must English grammar
+how to talk about your projects in English
+how to explain your code in English
+linking words because so however although
+how to read programming documentation
+present perfect vs past simple
+have you ever present perfect experiences
+small talk in English at work
+how to write a professional email in English
+database vocabulary in English
+B1 English grammar review
+tell me about yourself software developer interview
+how to describe your skills in a job interview
+FastAPI tutorial for beginners
+how to explain your project in a technical interview
+strengths and weaknesses interview answers
+STAR method interview answers
+how to ask for clarification in English
+passive voice English lesson
+how to write good commit messages
+junior developer mock interview in English
+remote work vocabulary standup meeting English
+junior developer technical interview questions
+how to present a software project demo
+how to write a CV in English for software developers
+LinkedIn profile tips for software engineers
+language exchange tips to speak English
+explain technical concepts simply
+mock job interview in English
+how to keep talking in English when you forget a word
+questions to ask at the end of a job interview
+how to reach B2 English level
+`.trim().split('\n');
 const PROMPTS=String.raw`
 What did you do today?
 Describe your room.

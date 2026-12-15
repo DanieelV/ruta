@@ -6,11 +6,11 @@ It runs entirely in the browser. There is no server and no account: progress is 
 
 ## Features
 
-- **Today**: the daily 30–45 minute session (a fixed English block plus a rotating main block), with a timer, steps and a minimum mode for bad days.
-- **Learn**: 108 short lessons (English and software, one each per week), 565 self-graded exercises, and a Python editor that runs code in the browser (Pyodide), with 38 coding challenges checked automatically.
+- **Today**: a daily session of about 40 minutes in three blocks: daily English (cards and shadowing), the next lesson, and an activity of the day.
+- **Learn**: 108 short lessons in a fixed order (English and software alternate). Lessons never get skipped: if a day is missed, the next session continues where it stopped. 565 self-graded exercises and a Python editor that runs code in the browser (Pyodide), with 38 auto-checked coding challenges.
 - **Cards**: spaced repetition with English, technical English and Python decks, plus your own cards.
-- **Practice**: journal, dictation, pronunciation with speech recognition, and speaking questions with model answers.
-- **Progress**: consistency, streak, minutes, a calendar of completed days, the route map, EF SET results, weekly review, settings and backup.
+- **Practice**: 18 activities built from what was already studied: crossword, word search, sentence builder, memory, word guessing, listening, 60-second challenge, topic videos, dictation, pronunciation, speaking, journal, code ordering, fill-in code, output prediction and lesson review.
+- **Progress**: lessons done with an estimated finish date, XP, levels and badges, streak, minutes, a calendar of study days, the route map, EF SET results, weekly review, settings and backup.
 
 ## Run locally
 

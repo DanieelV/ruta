@@ -1,10 +1,10 @@
 /* Ruta: service worker para que la app funcione sin conexión.
    Cambia VERSION cada vez que publiques archivos nuevos. */
-const VERSION = 'ruta-v2-3';
+const VERSION = 'ruta-v3-1';
 const RUNTIME = 'ruta-runtime';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/data.js', 'js/content-1.js', 'js/content-2.js', 'js/content-3.js', 'js/content-4.js', 'js/app.js', 'js/py-worker.js',
+  'js/data.js', 'js/content-1.js', 'js/content-2.js', 'js/content-3.js', 'js/content-4.js', 'js/games.js', 'js/app.js', 'js/py-worker.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png'
 ];
 
